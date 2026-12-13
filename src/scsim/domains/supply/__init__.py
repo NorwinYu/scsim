@@ -25,6 +25,7 @@ from .metrics import (
 from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
 from .compare import VARIANT_LABELS, Comparison, TierDelta, compare, variant
 from .report import Report, build_report
+from .sweep import CostModel, SweepPoint, SweepResult, linspace, sweep
 from .runtime import ScenarioRuntime
 from .policies import (
     Constant,
@@ -105,4 +106,9 @@ __all__ = [
     "VARIANT_LABELS",
     "build_report",
     "Report",
+    "sweep",
+    "linspace",
+    "SweepResult",
+    "SweepPoint",
+    "CostModel",
 ]

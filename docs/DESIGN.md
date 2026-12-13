@@ -278,6 +278,21 @@ that is where "what actually showed up" is decided. Truncating to `[0, 1]` is no
 cosmetic — an untruncated normal draw occasionally delivers negative goods, and
 the resulting inventory is worse than wrong, it is meaningless.
 
+## 7f. A sweep must decide whether the knob *is* the signal
+
+The first implementation materialised the demand curve once and replayed it into
+every grid point. That is correct for a model knob and silently wrong for a
+demand knob: sweeping `demand.base` replayed the same curve at every point and
+produced a perfectly flat line.
+
+A flat curve is the worst possible failure here, because it looks like a finding
+— "demand has no effect on cost" — rather than a bug. The fix distinguishes the
+two cases explicitly: `parameter.startswith("demand.")` recomputes the signal per
+point, everything else holds it fixed.
+
+The general lesson: any analysis that fixes the input has to state which
+parameter is the input.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |

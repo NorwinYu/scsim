@@ -305,6 +305,45 @@ except SpecError as exc:
 
 ---
 
+## Parameter sweeps
+
+A single run answers "what happened". A sweep answers "where is the turning
+point".
+
+```python
+from scsim.domains.supply import ScenarioSpec, sweep, linspace
+
+spec = ScenarioSpec.from_dict(document)
+result = sweep(spec, "capacity", linspace(4, 18, 9), ticks=30)
+
+print(result.best.value, result.best.total_cost)   # 16.25  227.72
+```
+
+Cost is three components — holding, stockout, installed capacity:
+
+| Component | Default | Why it exists |
+|---|---|---|
+| holding | 1 per unit per period | the cost of carrying stock |
+| stockout | 15 per unit per period | lost sale costs far more than a period of storage |
+| capacity | 2 per unit per period | the counterweight that makes the curve bend back up |
+
+The absolute values are illustrative; the **ratios** are what shape the curve,
+and they are reported with the result so a reader can rescale them.
+
+Two shapes, both informative:
+
+- **Interior optimum** — holding and stockout genuinely compete; the minimum is
+  a decision. Buying capacity up to 16 pays for itself and past 16 does not.
+- **Monotonic** — there is no trade-off, only a cheaper direction. Sweeping
+  safety stock on a capacity-bound chain is monotonic: extra stock does not fix a
+  throughput problem, it only increases the oscillation.
+
+Reporting the second honestly is as important as the first.
+
+A sweep can target one stage (`stages[1].capacity`) or every stage
+(`capacity`), and demand knobs (`demand.base`) move the signal they sweep rather
+than being held fixed.
+
 ## Reports
 
 A screenshot is not evidence. `build_report()` produces a self-contained record —

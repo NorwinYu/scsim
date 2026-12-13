@@ -113,6 +113,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(self.runtime.current_frame())
         elif route == "/api/stream":
             self._stream()
+        elif route == "/api/sweep":
+            if not hasattr(self.runtime, "spec"):
+                self._send_json(
+                    {"error": "this runtime does not expose a scenario"},
+                    status=HTTPStatus.NOT_IMPLEMENTED,
+                )
+                return
+            self._sweep()
         elif route == "/api/report":
             if not hasattr(self.runtime, "spec"):
                 self._send_json(
@@ -187,6 +195,42 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"ok": True, "state": runtime.state()})
+
+    def _sweep(self) -> None:
+        """Evaluate one knob over a grid and return the cost curve."""
+        from urllib.parse import parse_qs
+
+        from ..domains.supply import CostModel, linspace, sweep
+
+        query = parse_qs(urlparse(self.path).query)
+
+        def number(name: str, default: float) -> float:
+            try:
+                return float(query.get(name, [default])[0])
+            except (TypeError, ValueError):
+                return default
+
+        parameter = query.get("parameter", ["capacity"])[0]
+        start = number("from", 4)
+        stop = number("to", 18)
+        steps = int(max(2, min(24, number("steps", 8))))
+        ticks = int(max(1, min(200, number("ticks", 30))))
+        costs = CostModel(
+            stockout_per_unit=number("penalty", 15.0),
+            capacity_per_unit=number("capacity_cost", 2.0),
+        )
+
+        result = sweep(
+            self.runtime.spec,
+            parameter,
+            linspace(start, stop, steps),
+            ticks=ticks,
+            costs=costs,
+        )
+        if result.error:
+            self._send_json({"error": result.error}, status=HTTPStatus.BAD_REQUEST)
+            return
+        self._send_json(result.as_dict())
 
     def _report(self) -> None:
         """Render the current scenario as downloadable artefacts.
