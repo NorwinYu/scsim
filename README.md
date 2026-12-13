@@ -420,12 +420,24 @@ server = serve(runtime, "path/to/your/client", port=8765)
 server.serve_forever()
 ```
 
+The host accepts a single runtime or a mapping of names to runtimes. With more
+than one, each is addressed under its own prefix — `/api/A/stream`,
+`/api/B/meta` — and the nameless form keeps addressing the default. That is what
+lets a client render two arms side by side from one process:
+
+```python
+server = serve({"A": ScenarioRuntime(spec), "B": ScenarioRuntime(spec_b)}, client_dir)
+```
+
+A control command carrying `{"scope": "all"}` is applied to every arm, so the two
+clocks stay in lockstep instead of drifting apart.
+
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/meta` | Scenario document, policy catalog, limits |
-| `GET /api/frame` | Latest frame (for polling clients) |
-| `GET /api/report` | Markdown, CSV and JSON artefacts for the current scenario |
-| `POST /api/compare` | Run the scenario against a named variant |
+| `GET /api/<arm>/meta` | Scenario document, policy catalog, limits |
+| `GET /api/<arm>/frame` | Latest frame (for polling clients) |
+| `GET /api/<arm>/report` | Markdown, CSV and JSON artefacts for that scenario |
+| `POST /api/<arm>/compare` | Run the scenario against a named variant |
 | `GET /api/stream` | SSE stream of frames |
 | `POST /api/control` | `play` / `pause` / `step` / `reset` / `shock` / `speed` |
 | `POST /api/scenario` | Validate and hot-swap a scenario document |

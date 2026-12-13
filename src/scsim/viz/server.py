@@ -37,7 +37,12 @@ _FRAME_KEYS = ("week", "demand", "nodes", "edges")
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Request handler bound to a runtime and a static root."""
+    """Request handler bound to one or more runtimes and a static root.
+
+    Routes accept an optional runtime name: ``/api/A/stream`` addresses the
+    first arm of a comparison, ``/api/stream`` addresses the default one. The
+    nameless form keeps every single-arm client working unchanged.
+    """
 
     runtime: SimRuntime
     static_dir: Path
@@ -100,6 +105,21 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body must be a JSON object")
         return payload
 
+    # -- routing ------------------------------------------------------------ #
+    def _resolve(self) -> tuple[SimRuntime, str] | None:
+        """Split ``/api/<name>/<action>`` into its runtime and its action."""
+        route = urlparse(self.path).path
+        if not route.startswith("/api/"):
+            return None
+
+        parts = route[len("/api/") :].split("/")
+        runtimes: dict[str, SimRuntime] = getattr(self.server, "runtimes", {})
+        default: str = getattr(self.server, "default_name", "")
+
+        if len(parts) >= 2 and parts[0] in runtimes:
+            return runtimes[parts[0]], parts[1]
+        return getattr(self.server, "runtime", None), parts[0]
+
     # -- routes ------------------------------------------------------------- #
     def do_GET(self) -> None:  # noqa: N802
         route = urlparse(self.path).path
@@ -107,28 +127,28 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(self.static_dir / "index.html")
         elif route.startswith("/static/"):
             self._send_file(self.static_dir / route[len("/static/") :])
-        elif route == "/api/meta":
-            self._send_json(self.runtime.meta())
-        elif route == "/api/frame":
-            self._send_json(self.runtime.current_frame())
-        elif route == "/api/stream":
-            self._stream()
-        elif route == "/api/sweep":
-            if not hasattr(self.runtime, "spec"):
-                self._send_json(
-                    {"error": "this runtime does not expose a scenario"},
-                    status=HTTPStatus.NOT_IMPLEMENTED,
-                )
+        elif route.startswith("/api/"):
+            resolved = self._resolve()
+            if resolved is None:
+                self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
-            self._sweep()
-        elif route == "/api/report":
-            if not hasattr(self.runtime, "spec"):
-                self._send_json(
-                    {"error": "this runtime does not expose a scenario"},
-                    status=HTTPStatus.NOT_IMPLEMENTED,
-                )
+            runtime, action = resolved
+            if runtime is None:
+                self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
-            self._report()
+            self.runtime = runtime
+            if action == "meta":
+                self._send_json(runtime.meta())
+            elif action == "frame":
+                self._send_json(runtime.current_frame())
+            elif action == "stream":
+                self._stream()
+            elif action == "report":
+                self._report()
+            elif action == "sweep":
+                self._sweep()
+            else:
+                self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
         elif route == "/favicon.ico":
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Content-Length", "0")
@@ -138,24 +158,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         route = urlparse(self.path).path
-        if route == "/api/control":
+        resolved = self._resolve()
+        if resolved is None or resolved[0] is None:
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        runtime, action = resolved
+        self.runtime = runtime
+        if action == "control":
             self._control()
-        elif route == "/api/compare":
-            if not hasattr(self.runtime, "spec"):
-                self._send_json(
-                    {"error": "this runtime does not expose a scenario"},
-                    status=HTTPStatus.NOT_IMPLEMENTED,
-                )
-                return
-            self._compare()
-        elif route == "/api/scenario":
-            if not hasattr(self.runtime, "apply_spec"):
+        elif action == "scenario":
+            if not hasattr(runtime, "apply_spec"):
                 self._send_json(
                     {"error": "this runtime does not accept scenario documents"},
                     status=HTTPStatus.NOT_IMPLEMENTED,
                 )
                 return
             self._scenario()
+        elif action == "compare":
+            if not hasattr(runtime, "spec"):
+                self._send_json(
+                    {"error": "this runtime does not expose a scenario"},
+                    status=HTTPStatus.NOT_IMPLEMENTED,
+                )
+                return
+            self._compare()
         else:
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
@@ -169,27 +196,39 @@ class Handler(BaseHTTPRequestHandler):
 
         action = str(command.get("action", "")).lower()
         runtime = self.runtime
+
+        # A comparison has to stay in lockstep: when the client asks for a
+        # broadcast, apply the command to every arm rather than just the one
+        # this route resolved to.
+        targets = (
+            list(getattr(self.server, "runtimes", {}).values())
+            if command.get("scope") == "all"
+            else [runtime]
+        )
+
         try:
-            if action == "play":
-                runtime.set_playing(True)
-            elif action == "pause":
-                runtime.set_playing(False)
-            elif action == "toggle":
-                runtime.set_playing(not runtime.playing)
-            elif action == "reset":
-                runtime.reset()
-            elif action == "step":
-                runtime.set_playing(False)
-                runtime.step_once()
-            elif action == "shock":
-                runtime.inject_shock()
-            elif action == "speed":
-                runtime.set_speed(float(command.get("value", 1.0)))
-            else:
-                self._send_json(
-                    {"error": f"unknown action: {action!r}"}, status=HTTPStatus.BAD_REQUEST
-                )
-                return
+            for target in targets:
+                if action == "play":
+                    target.set_playing(True)
+                elif action == "pause":
+                    target.set_playing(False)
+                elif action == "toggle":
+                    target.set_playing(not target.playing)
+                elif action == "reset":
+                    target.reset()
+                elif action == "step":
+                    target.set_playing(False)
+                    target.step_once()
+                elif action == "shock" and hasattr(target, "inject_shock"):
+                    target.inject_shock()
+                elif action == "speed":
+                    target.set_speed(float(command.get("value", 1.0)))
+                else:
+                    self._send_json(
+                        {"error": f"unknown action: {action!r}"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
         except (KeyError, TypeError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -356,7 +395,11 @@ def _slug(value: str) -> str:
 
 
 class VizServer(ThreadingHTTPServer):
-    """Threaded HTTP server carrying a shared runtime and a static root."""
+    """Threaded HTTP server carrying one or more runtimes and a static root.
+
+    Multiple runtimes let a client render two arms of a comparison side by side
+    from one process, sharing the static assets and the connection pool.
+    """
 
     daemon_threads = True
     allow_reuse_address = True
@@ -364,25 +407,44 @@ class VizServer(ThreadingHTTPServer):
     def __init__(
         self,
         address: tuple[str, int],
-        runtime: SimRuntime,
+        runtimes: dict[str, SimRuntime],
         static_dir: Path,
         *,
+        default_name: str | None = None,
         verbose: bool = False,
     ) -> None:
+        if not runtimes:
+            raise ValueError("at least one runtime is required")
         super().__init__(address, Handler)
-        self.runtime = runtime
+
+        self.runtimes = dict(runtimes)
+        self.default_name = default_name or next(iter(self.runtimes))
+        self.runtime = self.runtimes[self.default_name]
         self.verbose = verbose
-        Handler.runtime = runtime
+
+        Handler.runtime = self.runtime
         Handler.static_dir = Path(static_dir)
+
+    def server_close(self) -> None:
+        for runtime in self.runtimes.values():
+            runtime.close()
+        super().server_close()
 
 
 def serve(
-    runtime: SimRuntime,
+    runtime: SimRuntime | dict[str, SimRuntime],
     static_dir: str | Path,
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
     verbose: bool = False,
 ) -> VizServer:
-    """Bind a server without blocking; the caller runs ``serve_forever``."""
-    return VizServer((host, port), runtime, Path(static_dir), verbose=verbose)
+    """Bind a server without blocking; the caller runs ``serve_forever``.
+
+    Accepts either a single runtime (named ``A``) or a mapping of names to
+    runtimes for side-by-side comparison.
+    """
+    runtimes = {"A": runtime} if isinstance(runtime, SimRuntime) else dict(runtime)
+    return VizServer(
+        (host, port), runtimes, Path(static_dir), default_name="A", verbose=verbose
+    )
