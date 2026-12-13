@@ -1,11 +1,13 @@
 """Reference agent: ``SupplyNode``.
 
-A supply node holds inventory and makes a replenishment decision each tick:
+A supply node holds inventory and makes two decisions each tick:
 
-    receive orders -> ship what it can -> accrue backlog -> order upstream
+* **fulfilment** — how to divide what it can ship among waiting customers,
+* **replenishment** — how much to order, and from which suppliers.
 
-State is plain ``float``/``int`` with no external dependencies, so a run of a
-hundred thousand ticks stays cheap.
+Both are delegated to policies, which is what lets the same node model a linear
+chain and a branching network without a second class.  The node itself only
+owns state and the arithmetic that cannot be policy-dependent.
 """
 
 from __future__ import annotations
@@ -15,8 +17,12 @@ from enum import Enum
 from itertools import islice
 from typing import Any, Sequence
 
+from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy
 from ...core import Agent, Model
 from .policies import Forecaster, MovingAverage, OrderPolicy, OrderUpTo
+
+#: Key used for exogenous end-customer demand (as opposed to a named downstream).
+EXTERNAL = "__demand__"
 
 
 class NodeKind(str, Enum):
@@ -30,7 +36,7 @@ class NodeKind(str, Enum):
 
 
 class SupplyNode(Agent):
-    """One inventory-holding stage of a supply chain.
+    """One inventory-holding stage of a supply network.
 
     Parameters
     ----------
@@ -43,12 +49,17 @@ class SupplyNode(Agent):
         Replenishment rule.  Defaults to :class:`OrderUpTo`.
     forecaster:
         Demand estimator.  Defaults to a 4-period moving average.
+    allocation:
+        How an order is split when several suppliers are available.
+    fulfilment:
+        How shippable units are divided when several customers are waiting.
 
     Notes
     -----
-    ``pipeline`` is a ring buffer of length ``lead_time``.  An order placed in
-    tick *t* is appended at commit and reaches the head exactly ``lead_time``
-    ticks later, which keeps the timing trivial to reason about and to test.
+    Demand and backlog are tracked **per downstream customer**.  A single total
+    would make fair-share fulfilment impossible to express, and fair-share is
+    the difference between "everyone is slightly short" and "one account is
+    protected while the rest starve".
     """
 
     __slots__ = (
@@ -56,16 +67,18 @@ class SupplyNode(Agent):
         "lead_time",
         "policy",
         "forecaster",
+        "allocation",
+        "fulfilment",
         "inventory",
-        "backlog",
+        "backlog",           # per-customer dict, mirrors ``backlog_total``
         "pipeline",
-        "inbox",
+        "inbox",             # per-customer dict, orders received this tick
         "history",
         "order_out",
         "ship_out",
         "arrived",
-        "upstream",
-        "downstream",
+        "upstreams",
+        "downstreams",
     )
 
     def __init__(
@@ -78,69 +91,107 @@ class SupplyNode(Agent):
         init_inventory: int = 20,
         policy: OrderPolicy | None = None,
         forecaster: Forecaster | None = None,
+        allocation: AllocationPolicy | None = None,
+        fulfilment: FulfilmentPolicy | None = None,
     ) -> None:
         super().__init__(model, aid)
         self.kind = kind
         self.lead_time = max(1, int(lead_time))
         self.policy: OrderPolicy = policy or OrderUpTo(safety_stock=4.0)
         self.forecaster: Forecaster = forecaster or MovingAverage(window=4)
+        self.allocation: AllocationPolicy = allocation or Even()
+        self.fulfilment: FulfilmentPolicy = fulfilment or FairShare()
 
         self.inventory: float = float(init_inventory)
-        self.backlog: float = 0.0
+        self.backlog: dict[str, float] = {}
         self.pipeline: deque[float] = deque([0.0] * self.lead_time)
-        self.inbox: float = 0.0
+        self.inbox: dict[str, float] = {}
         self.history: list[float] = []
 
         self.order_out: int = 0
         self.ship_out: int = 0
         self.arrived: int = 0
 
-        self.upstream: SupplyNode | None = None
-        self.downstream: SupplyNode | None = None
+        self.upstreams: list[SupplyNode] = []
+        self.downstreams: list[SupplyNode] = []
+
+    # -- legacy singular accessors ------------------------------------------ #
+    @property
+    def upstream(self) -> "SupplyNode | None":
+        return self.upstreams[0] if self.upstreams else None
+
+    @property
+    def downstream(self) -> "SupplyNode | None":
+        return self.downstreams[0] if self.downstreams else None
+
+    @property
+    def backlog_total(self) -> float:
+        return sum(self.backlog.values())
 
     # -- messaging ---------------------------------------------------------- #
-    def receive_order(self, quantity: float) -> None:
-        """Enqueue demand arriving from the downstream stage."""
-        if quantity > 0:
-            self.inbox += float(quantity)
+    def receive_order(self, quantity: float, customer: str = EXTERNAL) -> None:
+        """Enqueue demand from one customer (default: the end customer)."""
+        if quantity <= 0:
+            return
+        self.inbox[customer] = self.inbox.get(customer, 0.0) + float(quantity)
 
     # -- two-phase lifecycle ------------------------------------------------ #
     def decide(self) -> None:
         arrived = self.pipeline[0] if self.pipeline else 0.0
         available = self.inventory + arrived
-        required = self.backlog + self.inbox
-        shipped = min(available, required)
 
-        new_inventory = available - shipped
-        new_backlog = required - shipped
+        # Demand this tick = outstanding backlog + what arrived in the inbox.
+        customers = set(self.backlog) | set(self.inbox)
+        needs = {
+            customer: self.backlog.get(customer, 0.0) + self.inbox.get(customer, 0.0)
+            for customer in customers
+        }
+        required = sum(needs.values())
 
-        # Inventory position = on-hand + in-transit (excluding the batch that
-        # just landed) - backlog.
-        in_transit = sum(islice(self.pipeline, 1, None))
-        position = new_inventory + in_transit - new_backlog
+        shippable = min(available, required)
+        shipped = self.fulfilment.allocate(shippable, needs) if needs else {}
+        new_backlog = {
+            customer: needs[customer] - shipped.get(customer, 0.0)
+            for customer in needs
+        }
+
+        new_inventory = available - sum(shipped.values())
+        in_transit = sum(islice(self.pipeline, 1, None)) if len(self.pipeline) > 1 else 0.0
+        position = new_inventory + in_transit - sum(new_backlog.values())
 
         forecast = self.forecaster.predict(self.history)
-        order = self.policy.order(
+        total_order = self.policy.order(
             forecast=forecast, position=position, lead_time=self.lead_time
+        )
+
+        supplier_ids = [supplier.aid for supplier in self.upstreams]
+        split = (
+            self.allocation.split(total_order, supplier_ids)
+            if supplier_ids
+            else {}
         )
 
         self._intent = {
             "arrived": arrived,
-            "ship": shipped,
+            "shipped": shipped,
             "inventory": new_inventory,
             "backlog": new_backlog,
-            "order": order,
+            "order": total_order,
+            "split": split,
             "forecast": forecast,
-            "demand": self.inbox,
+            "demand": sum(self.inbox.values()),
+            # Exactly what this tick consumed from the inbox.  Anything that
+            # arrives during the commit phase must survive to the next tick.
+            "consumed": dict(self.inbox),
         }
 
     def commit(self) -> None:
         intent = self._intent
 
         self.arrived = int(intent["arrived"])
-        self.ship_out = int(intent["ship"])
+        self.ship_out = int(sum(intent["shipped"].values()))
         self.inventory = intent["inventory"]
-        self.backlog = intent["backlog"]
+        self.backlog = {k: v for k, v in intent["backlog"].items() if v > 0}
         self.order_out = int(intent["order"])
         self.history.append(intent["demand"])
 
@@ -148,22 +199,26 @@ class SupplyNode(Agent):
             self.pipeline.popleft()
         self.pipeline.append(float(intent["order"]))
 
-        # Consume only what this tick's decision actually used.  Orders that
-        # arrive *during* the commit phase (possible under asynchronous
-        # activation, or when the downstream stage commits first) must survive
-        # into the next tick rather than be erased here.
-        self.inbox = max(0.0, self.inbox - intent["demand"])
+        # Consume only what this tick's decision used.  Clearing the dict here
+        # would erase orders that a downstream stage pushed moments earlier in
+        # the same commit phase — which is exactly what synchronous activation
+        # does when the downstream stage commits first.
+        for customer, amount in intent["consumed"].items():
+            remaining = self.inbox.get(customer, 0.0) - amount
+            if remaining > 0:
+                self.inbox[customer] = remaining
+            else:
+                self.inbox.pop(customer, None)
 
-        # Place the order upstream.  Under synchronous activation the upstream
-        # node only observes it on the following tick.
-        if self.upstream is not None:
-            self.upstream.receive_order(intent["order"])
+        for supplier, quantity in intent["split"].items():
+            if quantity:
+                self.model[supplier].receive_order(quantity, customer=self.aid)  # type: ignore[attr-defined]
 
         log = self.model.log
         log.setdefault(f"{self.aid}.order", []).append(intent["order"])
         log.setdefault(f"{self.aid}.demand", []).append(intent["demand"])
         log.setdefault(f"{self.aid}.inventory", []).append(self.inventory)
-        log.setdefault(f"{self.aid}.backlog", []).append(self.backlog)
+        log.setdefault(f"{self.aid}.backlog", []).append(self.backlog_total)
         log.setdefault(f"{self.aid}.forecast", []).append(intent["forecast"])
 
     # -- observation -------------------------------------------------------- #
@@ -172,25 +227,35 @@ class SupplyNode(Agent):
             "id": self.aid,
             "kind": self.kind.value,
             "inventory": round(self.inventory, 2),
-            "backlog": round(self.backlog, 2),
+            "backlog": round(self.backlog_total, 2),
             "order_out": self.order_out,
             "ship_out": self.ship_out,
             "arrived": self.arrived,
             "in_transit": round(sum(self.pipeline), 2),
             "demand_in": round(self.history[-1], 2) if self.history else 0.0,
             "lead_time": self.lead_time,
+            "upstreams": [node.aid for node in self.upstreams],
+            "downstreams": [node.aid for node in self.downstreams],
         }
 
     def __repr__(self) -> str:  # pragma: no cover
         return (
             f"<SupplyNode {self.aid} kind={self.kind.value} "
-            f"inventory={self.inventory:.0f} backlog={self.backlog:.0f} "
+            f"inventory={self.inventory:.0f} backlog={self.backlog_total:.0f} "
             f"order={self.order_out}>"
         )
 
 
 def wire(nodes: Sequence[SupplyNode]) -> None:
-    """Link a sequence ordered downstream -> upstream."""
+    """Link a sequence ordered downstream -> upstream into a chain."""
     for downstream, upstream in zip(nodes, nodes[1:]):
-        downstream.upstream = upstream
-        upstream.downstream = downstream
+        downstream.upstreams.append(upstream)
+        upstream.downstreams.append(downstream)
+
+
+def link(upstream: SupplyNode, downstream: SupplyNode) -> None:
+    """Connect one supplier to one customer (idempotent)."""
+    if upstream not in downstream.upstreams:
+        downstream.upstreams.append(upstream)
+    if downstream not in upstream.downstreams:
+        upstream.downstreams.append(downstream)

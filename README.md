@@ -1,8 +1,8 @@
 # scsim
 
-**Agent-based simulation framework for supply networks — with a declarative
-scenario format, a pluggable policy layer, and a frame protocol any client can
-visualize.**
+**Agent-based simulation framework for supply networks — chains or branching
+DAGs, with a declarative scenario format, a pluggable policy layer, and a frame
+protocol any client can visualize.**
 
 `scsim` is a library, not an application. It gives you a simulation kernel with
 well-defined semantics, a reference supply-chain domain, and a transport-agnostic
@@ -25,6 +25,7 @@ Three properties are non-negotiable:
 | **Explicit activation semantics** | Synchronous and asynchronous activation are first-class, and switching between them changes results — because it is a modelling decision, not an implementation detail. |
 | **Zero runtime dependencies** | The core is standard library only. Simulations run in offline CI, in air-gapped environments, and on interpreters with no package index. |
 | **Observation is not an afterthought** | Every tick produces a frame. Metrics, persistence, and visualization all consume the same stream. |
+| **Topology is data, not code** | A linear chain is the default; supplying `edges` describes any acyclic network, and the validator rejects cycles before a model is built. |
 
 ---
 
@@ -107,7 +108,7 @@ queueing network without dragging supply-chain concepts along.
 | `scsim.core` | Agents, activation, topology, clock, frame snapshots | — |
 | `scsim.registry` | String-keyed factories for policies, forecasters, stage kinds | — |
 | `scsim.viz` | Generic playback runtime + HTTP/SSE host | `core` |
-| `scsim.domains.supply` | Reference agents, policies, scenario schema, metrics | all of the above |
+| `scsim.domains.supply` | Reference agents, policies, allocation rules, scenario schema, metrics | all of the above |
 
 ---
 
@@ -160,6 +161,38 @@ Any client — a browser, a notebook, a test assertion — consumes the same
 structure. The visualizer is just one such client.
 
 ---
+
+## Branching networks
+
+Omitting `edges` gives a chain. Adding them gives any acyclic network, with no
+change to the engine:
+
+```json
+"edges": [
+  {"from": "Supplier A", "to": "Factory"},
+  {"from": "Supplier B", "to": "Factory"},
+  {"from": "Factory",    "to": "Retail"}
+]
+```
+
+A branching node faces two questions a chain never asks, and both are policies:
+
+| Question | Policy | Built-in options |
+|---|---|---|
+| Several suppliers — how is the order split? | `AllocationPolicy` | `even`, `priority`, `weighted` |
+| Several customers — who gets the units? | `FulfilmentPolicy` | `fair_share`, `sequential` |
+
+```json
+{"id": "Factory", "kind": "factory",
+ "allocation": {"name": "even"},
+ "fulfilment": {"name": "fair_share"}}
+```
+
+This is where the framework earns its keep. In the shipped dual-source scenario
+the two suppliers are ordered from evenly, but the one with the longer lead time
+still ends up with a visibly worse service level — an outcome no single-agent
+model produces, because it is a property of the network rather than of any one
+stage.
 
 ## Configuration, not code
 
@@ -262,10 +295,12 @@ accumulation, and monotonic amplification.
 
 This framework is deliberately narrow.
 
-- **Supported:** linear supply chains, heterogeneous per-stage policies, lead
-  times, demand shocks, synchronous and asynchronous activation.
-- **Not supported out of the box:** multi-sourcing with allocation rules,
-  capacity constraints, stochastic lead times, price and contract mechanics.
+- **Supported:** acyclic supply networks (chains and branching), multi-sourcing
+  with allocation rules, multi-customer fulfilment rules, heterogeneous
+  per-stage policies, lead times, demand shocks, synchronous and asynchronous
+  activation.
+- **Not supported out of the box:** capacity constraints, stochastic lead times,
+  price and contract mechanics, transshipment between peers.
 - **Never a goal:** being a general-purpose OR solver or a replacement for a
   commercial digital-twin platform.
 

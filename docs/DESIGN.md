@@ -183,6 +183,26 @@ node, and that is a domain decision, not an engine one.
 
 ---
 
+## 7a. Branching, and why allocation had to become a policy
+
+Supporting multiple suppliers was not a data-structure change; it was a
+modelling change. The moment a node has two suppliers, "how much do I order"
+stops being a single number, and "who do I ship to" stops being implied by the
+graph.
+
+The first attempt hard-coded an even split and fair-share fulfilment. That was
+wrong for the same reason a hard-coded forecast would be wrong: the interesting
+behaviour lives in the choice, not in the arithmetic. Ordering from the cheaper
+supplier first and protecting a key account are ordinary business decisions, and
+a framework that cannot express them will be bypassed.
+
+Both are therefore Protocols, registered under string keys like every other
+extension point, and the scenario document names them per stage.
+
+The consequence is visible in the shipped dual-source scenario: two suppliers
+are ordered from evenly, but the one with the longer lead time carries a lower
+service level. No single stage decided that; the network did.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |
@@ -196,9 +216,10 @@ node, and that is a domain decision, not an engine one.
 
 ## 9. Known limitations
 
-1. **Chains, not general graphs, in the reference domain.** The kernel supports
-   DAGs; the reference node assumes a single upstream. Documented in
-   `docs/EXTENDING.md` with the exact interface to implement.
+1. **Branching is supported, cyclic networks are not.** The reference node
+   holds a list of suppliers and a list of customers, and the validator rejects
+   cycles outright — a cyclic supply network has no valid activation order, so
+   accepting one would mean producing results nobody can interpret.
 2. **Deterministic lead times only.** Stochastic lead times would require a
    per-order arrival schedule rather than a fixed-length ring buffer.
 3. **No resource contention.** Nodes never compete for shared capacity. Adding

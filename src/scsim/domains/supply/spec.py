@@ -4,10 +4,10 @@ A scenario is data, not code.  That is what makes the same model definition
 usable from three places: a Python script, a JSON file checked into a repo, or
 a browser editor that posts the document back to the runtime.
 
-The specification is intentionally narrow.  It describes a **linear chain** of
-stages.  Branching supply networks are supported by :class:`~scsim.core.Topology`
-but require an allocation policy on :class:`~scsim.nodes.SupplyNode`; that is a
-documented extension point, not a hidden limitation.
+A specification describes a set of stages plus the edges between them.  Omitting
+``edges`` yields a linear chain in stage order, which keeps the common case
+terse; supplying ``edges`` describes any acyclic network, and the validator
+rejects cycles before a model is ever built.
 """
 
 from __future__ import annotations
@@ -17,10 +17,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...core import Model
-from .nodes import NodeKind, SupplyNode, wire
-from ...registry import make_forecaster, make_policy
+from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy, Priority, Sequential, Weighted
+from .nodes import NodeKind, SupplyNode, link, wire
+from ...registry import make_allocation, make_fulfilment, make_forecaster, make_policy
 
 _ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,15}$")
+
+#: Applied when a stage omits a field, so a partial document is still valid.
+DEFAULT_POLICY = {"name": "order_up_to", "params": {"safety_stock": 4.0}}
+DEFAULT_FORECASTER = {"name": "moving_average", "params": {"window": 4}}
 
 MIN_STAGES = 2
 MAX_STAGES = 8
@@ -76,6 +81,8 @@ class StageSpec:
     forecaster: PolicySpec = field(
         default_factory=lambda: PolicySpec("moving_average", {"window": 4})
     )
+    allocation: PolicySpec = field(default_factory=lambda: PolicySpec("even"))
+    fulfilment: PolicySpec = field(default_factory=lambda: PolicySpec("fair_share"))
 
     @classmethod
     def from_dict(cls, data: Any, *, path: str) -> "StageSpec":
@@ -110,9 +117,18 @@ class StageSpec:
             kind=kind,
             lead_time=lead_time,
             init_inventory=init_inventory,
-            policy=PolicySpec.from_dict(data.get("policy") or {}, path=f"{path}.policy"),
+            policy=PolicySpec.from_dict(
+                data.get("policy") or DEFAULT_POLICY, path=f"{path}.policy"
+            ),
             forecaster=PolicySpec.from_dict(
-                data.get("forecaster") or {}, path=f"{path}.forecaster"
+                data.get("forecaster") or DEFAULT_FORECASTER, path=f"{path}.forecaster"
+            ),
+            allocation=PolicySpec.from_dict(
+                data.get("allocation") or {"name": "even"}, path=f"{path}.allocation"
+            ),
+            fulfilment=PolicySpec.from_dict(
+                data.get("fulfilment") or {"name": "fair_share"},
+                path=f"{path}.fulfilment",
             ),
         )
 
@@ -124,7 +140,32 @@ class StageSpec:
             "init_inventory": self.init_inventory,
             "policy": self.policy.to_dict(),
             "forecaster": self.forecaster.to_dict(),
+            "allocation": self.allocation.to_dict(),
+            "fulfilment": self.fulfilment.to_dict(),
         }
+
+
+@dataclass(slots=True)
+class EdgeSpec:
+    """A supplier -> customer relationship."""
+
+    source: str          # upstream: the stage that ships
+    target: str          # downstream: the stage that receives
+
+    @classmethod
+    def from_dict(cls, data: Any, *, path: str) -> "EdgeSpec":
+        if not isinstance(data, dict):
+            raise SpecError("expected an object", field_path=path)
+        source = str(data.get("from", "")).strip()
+        target = str(data.get("to", "")).strip()
+        if not source or not target:
+            raise SpecError("edge needs 'from' and 'to'", field_path=path)
+        if source == target:
+            raise SpecError("an edge cannot connect a stage to itself", field_path=path)
+        return cls(source=source, target=target)
+
+    def to_dict(self) -> dict[str, str]:
+        return {"from": self.source, "to": self.target}
 
 
 @dataclass(slots=True)
@@ -179,6 +220,7 @@ class ScenarioSpec:
     """A complete, serialisable model definition."""
 
     stages: list[StageSpec]
+    edges: list[EdgeSpec] = field(default_factory=list)
     demand: DemandSpec = field(default_factory=DemandSpec)
     activation: str = "sync"
     tick_seconds: float = 0.85
@@ -211,12 +253,35 @@ class ScenarioSpec:
                 raise SpecError(f"duplicate stage id: {stage.id!r}", field_path=f"stages[{index}].id")
             seen.add(key)
 
+        raw_edges = data.get("edges") or []
+        if not isinstance(raw_edges, list):
+            raise SpecError("edges must be an array", field_path="edges")
+        edges = [
+            EdgeSpec.from_dict(item, path=f"edges[{index}]")
+            for index, item in enumerate(raw_edges)
+        ]
+
+        known = {stage.id for stage in stages}
+        for index, edge in enumerate(edges):
+            for side, name in (("from", edge.source), ("to", edge.target)):
+                if name not in known:
+                    raise SpecError(
+                        f"unknown stage {name!r}", field_path=f"edges[{index}].{side}"
+                    )
+
+        if edges:
+            try:
+                _validate_acyclic(stages, edges)
+            except ValueError as exc:
+                raise SpecError(str(exc), field_path="edges") from exc
+
         activation = str(data.get("activation", "sync")).lower()
         if activation not in {"sync", "async"}:
             raise SpecError("activation must be 'sync' or 'async'", field_path="activation")
 
         return cls(
             stages=stages,
+            edges=edges,
             demand=DemandSpec.from_dict(data.get("demand"), path="demand"),
             activation=activation,
             tick_seconds=float(data.get("tick_seconds", 0.85)),
@@ -228,6 +293,7 @@ class ScenarioSpec:
         return {
             "name": self.name,
             "activation": self.activation,
+            "edges": [edge.to_dict() for edge in self.edges],
             "tick_seconds": self.tick_seconds,
             "seed": self.seed,
             "demand": self.demand.to_dict(),
@@ -249,6 +315,22 @@ class ScenarioSpec:
             stages=[StageSpec(id=aid, kind=kind.value, lead_time=2) for aid, kind in chain],
             demand=DemandSpec(base=4, peak=8, shock_length=4, noise=0, auto_shock_week=10),
         )
+
+    # -- topology ----------------------------------------------------------- #
+    def resolved_edges(self) -> list[EdgeSpec]:
+        """Edges in effect.
+
+        When ``self.edges`` is empty the specification is a linear chain in
+        stage order, and the chain is materialised here rather than at build
+        time so that callers (metrics, visualizer, editor) all see the same
+        structure.
+        """
+        if self.edges:
+            return list(self.edges)
+        return [
+            EdgeSpec(source=self.stages[i + 1].id, target=self.stages[i].id)
+            for i in range(len(self.stages) - 1)
+        ]
 
     # -- convenience -------------------------------------------------------- #
     def with_stage(self, stage: StageSpec, index: int | None = None) -> "ScenarioSpec":
@@ -295,10 +377,15 @@ class ScenarioSpec:
 
 
 def build_model(spec: ScenarioSpec) -> Model:
-    """Materialise a :class:`ScenarioSpec` into a runnable model."""
+    """Materialise a :class:`ScenarioSpec` into a runnable model.
+
+    The result is a DAG in the general case.  Demand enters at every stage with
+    no customer (usually exactly one) and is divided evenly when there are
+    several.
+    """
     model = Model(activation=spec.activation, seed=spec.seed)
 
-    nodes: list[SupplyNode] = []
+    nodes: dict[str, SupplyNode] = {}
     for stage in spec.stages:
         node = SupplyNode(
             model,
@@ -308,19 +395,53 @@ def build_model(spec: ScenarioSpec) -> Model:
             init_inventory=stage.init_inventory,
             policy=make_policy(stage.policy.name, stage.policy.params),
             forecaster=make_forecaster(stage.forecaster.name, stage.forecaster.params),
+            allocation=make_allocation(stage.allocation.name, stage.allocation.params),
+            fulfilment=make_fulfilment(stage.fulfilment.name, stage.fulfilment.params),
         )
         model.register(node)
-        nodes.append(node)
+        nodes[stage.id] = node
 
-    wire(nodes)
+    for edge in spec.resolved_edges():
+        supplier = nodes[edge.source]
+        customer = nodes[edge.target]
+        link(supplier, customer)
+        model.topology.link(supplier.aid, customer.aid, lead_time=supplier.lead_time)
 
-    for downstream, upstream in zip(nodes, nodes[1:]):
-        model.topology.link(upstream.aid, downstream.aid, lead_time=upstream.lead_time)
+    entries = [node for node in nodes.values() if not node.downstreams]
+    if not entries:
+        raise SpecError("the network has no entry point (every stage has a customer)")
 
-    model.demand_sink = nodes[0].receive_order
+    if len(entries) == 1:
+        model.demand_sink = entries[0].receive_order
+    else:
+        # Several independent demand points: split the exogenous signal evenly.
+        # Anything more opinionated belongs in a domain-specific demand model.
+        def split_demand(quantity: int) -> None:
+            base, remainder = divmod(int(quantity), len(entries))
+            for index, entry in enumerate(entries):
+                entry.receive_order(base + (1 if index < remainder else 0))
+
+        model.demand_sink = split_demand
+
     return model
 
 
 def default_spec() -> ScenarioSpec:
     """Backwards-compatible alias for :meth:`ScenarioSpec.default`."""
     return ScenarioSpec.default()
+
+
+def _validate_acyclic(stages: list["StageSpec"], edges: list["EdgeSpec"]) -> None:
+    """Raise ``ValueError`` if the edge set contains a cycle.
+
+    A cyclic supply network has no valid activation order, so this is a hard
+    error rather than a warning.
+    """
+    from ...core import Topology
+
+    topology = Topology()
+    for stage in stages:
+        topology.add_node(stage.id)
+    for edge in edges:
+        topology.link(edge.source, edge.target)
+    topology.reverse_topological()  # raises ValueError on a cycle

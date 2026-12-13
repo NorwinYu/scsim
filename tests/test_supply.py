@@ -78,7 +78,7 @@ def test_backlog_accumulates_when_stock_is_short() -> None:
     node.decide()
     node.commit()
 
-    assert node.backlog == 5
+    assert node.backlog_total == 5
     assert node.ship_out == 0
 
 

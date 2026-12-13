@@ -15,7 +15,13 @@ from __future__ import annotations
 from typing import Any
 
 from ...core import Model
-from ...registry import forecaster_catalog, kind_catalog, policy_catalog
+from ...registry import (
+    allocation_catalog,
+    forecaster_catalog,
+    fulfilment_catalog,
+    kind_catalog,
+    policy_catalog,
+)
 from ...viz.runtime import SimRuntime
 from .spec import ScenarioSpec, SpecError, build_model
 
@@ -125,6 +131,8 @@ class ScenarioRuntime(SimRuntime):
             "catalogs": {
                 "policies": policy_catalog(),
                 "forecasters": forecaster_catalog(),
+                "allocations": allocation_catalog(),
+                "fulfilments": fulfilment_catalog(),
                 "kinds": kind_catalog(),
             },
             "limits": {"min_stages": 2, "max_stages": 8, "max_lead_time": 8},

@@ -85,33 +85,59 @@ model.
 
 ## 3. Branching networks
 
-`Topology` already models a DAG. What blocks branching today is
-`SupplyNode`, which holds a single `upstream` reference.
+Branching is supported out of the box. Supply `edges` instead of relying on
+stage order, and the engine builds a DAG:
 
-To support a node supplied by *n* upstream stages, replace the reference with a
-list and add an allocation policy:
+```json
+"edges": [
+  {"from": "S1", "to": "Factory"},
+  {"from": "S2", "to": "Factory"},
+  {"from": "Factory", "to": "Retail"}
+]
+```
+
+Two decisions that a linear chain never asks are exposed as policies:
 
 ```python
 class AllocationPolicy(Protocol):
-    def split(self, quantity: int, suppliers: list["SupplyNode"]) -> dict[str, int]:
-        """Return {supplier_id: quantity}."""
+    def split(self, quantity: int, targets: Sequence[str]) -> dict[str, int]: ...
 
-class Proportional:
-    def split(self, quantity, suppliers):
-        total = sum(s.capacity_hint for s in suppliers) or 1
-        return {s.aid: round(quantity * s.capacity_hint / total) for s in suppliers}
+class FulfilmentPolicy(Protocol):
+    def allocate(self, available: float, needs: dict[str, float]) -> dict[str, float]: ...
 ```
 
-Then, in `decide()`, distribute the order instead of assigning it to one
-upstream. This is a **domain decision** — newsvendor logic and fair-share
-allocation produce very different dynamics — which is why the kernel does not
-ship one.
+Registering a new one is identical to registering a policy:
 
-Similarly, a node serving multiple downstream customers needs a **fulfilment
-policy** (priority, fair share, FIFO). Both are listed in
-[DESIGN.md §9](DESIGN.md#9-known-limitations).
+```python
+from scsim.registry import register_allocation
 
----
+class ContractShare:
+    """Honour a fixed minimum share before optimising the remainder."""
+    def __init__(self, minimum: dict[str, float] | None = None) -> None:
+        self.minimum = dict(minimum or {})
+
+    def split(self, quantity, targets):
+        ...
+
+register_allocation("contract_share", ContractShare, defaults={"minimum": {}})
+```
+
+### Rules the engine assumes
+
+- `split` must return an entry for **every** target, including zeroes.
+- `allocate` receives the full need per customer and must not exceed `available`.
+- Both must be deterministic. Randomised tie-breaking makes runs
+  irreproducible for no modelling gain.
+
+### What is still missing
+
+- **Capacity limits.** A supplier currently absorbs whatever it is asked for.
+  Adding a ceiling means tracking committed load per node and re-splitting the
+  remainder — a policy concern, but one that needs an engine hook to expose
+  remaining capacity.
+- **Transshipment.** Peer-to-peer transfers create cycles unless time-lagged.
+- **Multi-echelon contracts.** None of the price or commitment mechanics are
+  modelled.
 
 ## 4. Custom visualization
 

@@ -8,10 +8,13 @@ document.  Registration happens once, on first import.
 from __future__ import annotations
 
 from ...registry import (
+    register_allocation,
     register_forecaster,
+    register_fulfilment,
     register_kind,
     register_policy,
 )
+from .allocation import Even, FairShare, Priority, Sequential, Weighted
 from .metrics import (
     TierMetric,
     amplification,
@@ -19,7 +22,7 @@ from .metrics import (
     summary,
     tier_metrics,
 )
-from .nodes import NodeKind, SupplyNode, wire
+from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
 from .runtime import ScenarioRuntime
 from .policies import (
     Constant,
@@ -50,6 +53,13 @@ register_policy("constant", Constant, defaults={"quantity": 4})
 register_forecaster("moving_average", MovingAverage, defaults={"window": 4})
 register_forecaster("exponential_smoothing", ExponentialSmoothing, defaults={"alpha": 0.3})
 
+register_allocation("even", Even)
+register_allocation("priority", Priority)
+register_allocation("weighted", Weighted, defaults={"weights": {}})
+
+register_fulfilment("fair_share", FairShare)
+register_fulfilment("sequential", Sequential)
+
 for _kind in NodeKind:
     register_kind(_kind.value)
 
@@ -79,4 +89,11 @@ __all__ = [
     "build_model",
     "default_spec",
     "ScenarioRuntime",
+    "Even",
+    "Priority",
+    "Weighted",
+    "FairShare",
+    "Sequential",
+    "AllocationPolicy",
+    "FulfilmentPolicy",
 ]

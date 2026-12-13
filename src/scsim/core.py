@@ -221,22 +221,65 @@ class Topology:
                 return edge.dst
         return None
 
-    def chain_order(self) -> list[str]:
-        """Return node ids ordered downstream -> upstream.
+    def downstreams_of(self, aid: str) -> list[str]:
+        """Nodes this one supplies."""
+        return [edge.dst for edge in self._edges if edge.src == aid]
 
-        Falls back to insertion order when the graph is not a simple chain.
+    def upstreams_of(self, aid: str) -> list[str]:
+        """Nodes that supply this one."""
+        return [edge.src for edge in self._edges if edge.dst == aid]
+
+    def reverse_topological(self) -> list[str]:
+        """Node ids ordered downstream -> upstream.
+
+        Works for any DAG: entry points (no customer) come first, then their
+        suppliers, and so on.  Raises ``ValueError`` if the graph has a cycle,
+        because a cyclic supply network has no well-defined activation order.
         """
         if not self._edges:
             return list(self._nodes)
-        sinks = [n for n in self._nodes if self.downstream_of(n) is None]
-        if len(sinks) != 1:
+
+        remaining = {node: len(self.downstreams_of(node)) for node in self._nodes}
+        ready = [node for node, count in remaining.items() if count == 0]
+        ordered: list[str] = []
+
+        while ready:
+            node = ready.pop(0)
+            ordered.append(node)
+            for supplier in self.upstreams_of(node):
+                remaining[supplier] -= 1
+                if remaining[supplier] == 0:
+                    ready.append(supplier)
+
+        if len(ordered) != len(self._nodes):
+            raise ValueError("supply topology contains a cycle")
+        return ordered
+
+    def depth_map(self) -> dict[str, int]:
+        """Distance from the end customer, in edges.
+
+        Used by the visualizer to place a branching network in layers: the
+        retailer sits at depth 0, its suppliers at depth 1, and so on.
+        """
+        if not self._edges:
+            return {node: 0 for node in self._nodes}
+        depth: dict[str, int] = {}
+        for node in self.reverse_topological():
+            consumers = self.downstreams_of(node)
+            depth[node] = 0 if not consumers else 1 + max(depth[c] for c in consumers)
+        return depth
+
+    def chain_order(self) -> list[str]:
+        """Node ids ordered downstream -> upstream.
+
+        Retained for the linear case and as the ordering used by metrics; a
+        branching network still yields a deterministic order (Kahn on the
+        reversed graph).
+        """
+        try:
+            return self.reverse_topological()
+        except ValueError:
             return list(self._nodes)
-        order: list[str] = []
-        cursor: str | None = sinks[0]
-        while cursor is not None:
-            order.append(cursor)
-            cursor = self.upstream_of(cursor)
-        return order
 
 
 # --------------------------------------------------------------------------- #
