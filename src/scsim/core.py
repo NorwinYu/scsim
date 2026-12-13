@@ -34,7 +34,7 @@ from __future__ import annotations
 import random
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence, overload
 
 
 # --------------------------------------------------------------------------- #
@@ -108,7 +108,13 @@ class AgentSet(Sequence[Agent]):
     def __len__(self) -> int:
         return len(self._agents)
 
-    def __getitem__(self, index):  # type: ignore[override]
+    @overload
+    def __getitem__(self, index: int) -> Agent: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[Agent]: ...
+
+    def __getitem__(self, index: int | slice) -> Agent | list[Agent]:
         return self._agents[index]
 
     def __iter__(self) -> Iterator[Agent]:

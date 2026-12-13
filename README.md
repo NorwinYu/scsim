@@ -540,12 +540,19 @@ are here so that "it scales" is a measurement rather than a claim.
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest          # the invariants
+mypy src/scsim  # the package ships py.typed, so the claim has to hold
+ruff check src tests
 ```
 
 The suite covers the properties that would silently invalidate every downstream
 result if broken: lead-time accounting, activation semantics, backlog
 accumulation, and monotonic amplification.
+
+`.github/workflows/ci.yml` runs all three across Python 3.10–3.13, plus a
+benchmark smoke test. The benchmark is a smoke test rather than a performance
+gate: CI machines vary too much for a timing threshold to be meaningful, and a
+flaky gate gets switched off.
 
 ---
 

@@ -230,6 +230,7 @@ def sweep(
             return result
 
         signal = varied.demand.series(ticks) if demand_is_parameter else fixed_signal
+        assert signal is not None  # one branch always supplies it
         model = build_model(varied)
         model.set_demand_series(signal)
         model.run(ticks)

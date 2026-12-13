@@ -279,13 +279,13 @@ class SupplyNode(Agent):
         for customer_id, quantity in intent["shipped"].items():
             if quantity <= 0 or customer_id == EXTERNAL:
                 continue
-            customer = self.model.find(customer_id)
-            if customer is None:
+            recipient = self.model.find(customer_id)
+            if recipient is None:
                 # A named customer that was never registered cannot receive
                 # anything; treat it like the end customer rather than crashing.
                 continue
-            due = now + getattr(customer, "lead_time", self.lead_time)
-            customer.schedule_arrival(due, quantity)  # type: ignore[attr-defined]
+            due = now + getattr(recipient, "lead_time", self.lead_time)
+            recipient.schedule_arrival(due, quantity)  # type: ignore[attr-defined]
 
         # Orders flow upstream. A stage with no suppliers is the top of the
         # modelled world and replenishes from an unmodelled external source.

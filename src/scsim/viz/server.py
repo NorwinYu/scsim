@@ -106,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         return payload
 
     # -- routing ------------------------------------------------------------ #
-    def _resolve(self) -> tuple[SimRuntime, str] | None:
+    def _resolve(self) -> tuple[SimRuntime | None, str] | None:
         """Split ``/api/<name>/<action>`` into its runtime and its action."""
         route = urlparse(self.path).path
         if not route.startswith("/api/"):
@@ -159,18 +159,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
-        route = urlparse(self.path).path
         resolved = self._resolve()
-        if resolved is None or resolved[0] is None:
+        if resolved is None:
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
             return
 
         runtime, action = resolved
+        if runtime is None:
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
         self.runtime = runtime
         if action == "control":
             self._control()
         elif action == "scenario":
-            if not hasattr(runtime, "apply_spec"):
+            if runtime.spec is None:
                 self._send_json(
                     {"error": "this runtime does not accept scenario documents"},
                     status=HTTPStatus.NOT_IMPLEMENTED,
@@ -178,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._scenario()
         elif action == "compare":
-            if not hasattr(runtime, "spec"):
+            if runtime.spec is None:
                 self._send_json(
                     {"error": "this runtime does not expose a scenario"},
                     status=HTTPStatus.NOT_IMPLEMENTED,
@@ -260,12 +263,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
-            result = compare_paired(spec, other, seeds=seeds, ticks=ticks)
-            payload = result.as_dict()
+            paired = compare_paired(spec, other, seeds=seeds, ticks=ticks)
+            payload = paired.as_dict()
             payload["mode"] = "paired"
         else:
-            result = replicate(spec, seeds=seeds, ticks=ticks)
-            payload = result.as_dict()
+            single = replicate(spec, seeds=seeds, ticks=ticks)
+            payload = single.as_dict()
             payload["mode"] = "replication"
 
         self._send_json(payload)

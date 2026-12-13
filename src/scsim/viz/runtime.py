@@ -35,6 +35,13 @@ class SimRuntime:
         Wall-clock seconds per tick at speed 1.0.
     """
 
+    #: Set by runtimes that are driven by a scenario document. The generic
+    #: runtime leaves it ``None``, and the HTTP layer uses that to decide whether
+    #: the scenario, compare, sweep and report routes apply. Declared as a class
+    #: attribute, not assigned in ``__init__``: a subclass sets it *before*
+    #: calling ``super().__init__``, and an assignment here would erase it.
+    spec: Any = None
+
     def __init__(self, factory: ModelFactory, *, tick_seconds: float = 0.85) -> None:
         self._factory = factory
         self._lock = threading.RLock()
@@ -60,6 +67,10 @@ class SimRuntime:
 
     def configure(self, model: Model) -> None:
         """Hook for subclasses to attach demand functions or instrumentation."""
+
+    def apply_spec(self, document: dict[str, Any]) -> dict[str, Any]:
+        """Replace the running scenario. Only scenario-driven runtimes support it."""
+        raise NotImplementedError(f"{type(self).__name__} has no scenario")
 
     # -- playback ----------------------------------------------------------- #
     def reset(self) -> None:
