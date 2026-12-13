@@ -23,6 +23,7 @@ from .metrics import (
     tier_metrics,
 )
 from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
+from .compare import VARIANT_LABELS, Comparison, TierDelta, compare, variant
 from .runtime import ScenarioRuntime
 from .policies import (
     Constant,
@@ -96,4 +97,9 @@ __all__ = [
     "Sequential",
     "AllocationPolicy",
     "FulfilmentPolicy",
+    "compare",
+    "variant",
+    "Comparison",
+    "TierDelta",
+    "VARIANT_LABELS",
 ]

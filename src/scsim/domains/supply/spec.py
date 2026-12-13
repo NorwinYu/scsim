@@ -215,6 +215,22 @@ class DemandSpec:
             auto_shock_week=auto_shock_week,
         )
 
+    def series(self, ticks: int) -> list[int]:
+        """Materialise the demand curve over ``ticks`` periods.
+
+        One surge, positioned by ``auto_shock_week``; zero disables it.  Both
+        arms of a comparison replay this list, so a difference in outcome is
+        attributable to the model and not to the demand.
+        """
+        values: list[int] = []
+        for tick in range(ticks):
+            in_surge = (
+                self.auto_shock_week > 0
+                and self.auto_shock_week <= tick < self.auto_shock_week + self.shock_length
+            )
+            values.append(self.peak if in_surge else self.base)
+        return values
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "base": self.base,

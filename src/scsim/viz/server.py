@@ -124,6 +124,14 @@ class Handler(BaseHTTPRequestHandler):
         route = urlparse(self.path).path
         if route == "/api/control":
             self._control()
+        elif route == "/api/compare":
+            if not hasattr(self.runtime, "spec"):
+                self._send_json(
+                    {"error": "this runtime does not expose a scenario"},
+                    status=HTTPStatus.NOT_IMPLEMENTED,
+                )
+                return
+            self._compare()
         elif route == "/api/scenario":
             if not hasattr(self.runtime, "apply_spec"):
                 self._send_json(
@@ -171,6 +179,36 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"ok": True, "state": runtime.state()})
+
+    def _compare(self) -> None:
+        """Run the current scenario against a named variant, offline.
+
+        Both arms replay the same demand curve, so the result isolates the
+        mechanism the variant changes.  The run is synchronous: it is a few
+        dozen ticks of pure Python and returns in milliseconds.
+        """
+        from ..domains.supply.compare import VARIANT_LABELS, compare, variant
+
+        try:
+            body = self._read_json()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        name = str(body.get("variant", ""))
+        ticks = max(1, min(400, int(body.get("ticks", 30))))
+        try:
+            other = variant(self.runtime.spec, name)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        result = compare(self.runtime.spec, other, ticks=ticks)
+        payload = result.as_dict()
+        payload["variant"] = name
+        payload["variant_label"] = VARIANT_LABELS.get(name, name)
+        payload["variants"] = [{"name": k, "label": v} for k, v in VARIANT_LABELS.items()]
+        self._send_json(payload)
 
     def _scenario(self) -> None:
         try:

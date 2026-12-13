@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...core import Model
+from .compare import VARIANT_LABELS
 from ...registry import (
     allocation_catalog,
     forecaster_catalog,
@@ -136,5 +137,9 @@ class ScenarioRuntime(SimRuntime):
                 "kinds": kind_catalog(),
             },
             "limits": {"min_stages": 2, "max_stages": 8, "max_lead_time": 8},
+            "variants": [
+                {"name": name, "label": label}
+                for name, label in VARIANT_LABELS.items()
+            ],
             "state": self.state(),
         }

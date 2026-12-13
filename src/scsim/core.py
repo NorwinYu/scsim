@@ -351,6 +351,15 @@ class Model:
             return self._demand[t] if t < len(self._demand) else self._demand[-1]
         return max(0, 4 + self.rng.choice([-1, 0, 0, 1]))
 
+    def set_demand_series(self, values: Sequence[int]) -> None:
+        """Replay a fixed exogenous signal instead of generating one.
+
+        Comparing two scenarios is only meaningful if both see the *same*
+        demand, so the signal is materialised once and replayed into each run.
+        """
+        self._demand = [int(v) for v in values]
+        self.demand_fn = self._default_demand
+
     def inject_demand(self, quantity: int) -> None:
         """Deliver generated demand to the sink, if one is registered.
 

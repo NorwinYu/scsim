@@ -220,6 +220,23 @@ one was indistinguishable. The definition now counts *ticks with an outstanding
 backlog*, and `fill_rate` is reported alongside it because the two answer
 different questions — and one of them always reads 1.00.
 
+## 7c. Comparison is a framework concern, not a UI one
+
+A comparison has three ways to be wrong, and all three are silent:
+
+1. **Different demand.** If each arm generates its own noise, the difference
+   measures the noise. Fix: materialise the curve once, replay it into both.
+2. **Different horizon.** A backlog that clears in week 12 and one that clears in
+   week 40 look identical in a final total. Fix: report both the per-tick series
+   and the aggregate.
+3. **A delta that disagrees with the numbers beside it.** Rounding each field
+   independently produces `0.53` and `0.90` next to a delta of `0.36`. Fix:
+   round first, then subtract.
+
+None of these are rendering problems, so none of them belong in the client. The
+comparison lives in the domain package and is exposed over HTTP; the demo merely
+draws what it returns.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |

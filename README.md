@@ -221,6 +221,35 @@ Two metrics separate the effects:
 
 Reporting only the second would hide a five-week outage behind a perfect score.
 
+## Comparing two scenarios
+
+`compare()` runs two specifications against **one** demand signal and reports
+per-stage deltas. Replaying a single materialised curve is what makes the result
+attributable to the model change rather than to the demand.
+
+```python
+from scsim.domains.supply import ScenarioSpec, compare, variant
+
+base = ScenarioSpec.from_dict(document)
+result = compare(base, variant(base, "no_capacity"), ticks=30)
+
+for tier in result.tiers:
+    print(f"{tier.aid:<11} {tier.service_a:.2f} -> {tier.service_b:.2f}")
+```
+
+```
+Wholesale   0.53 -> 0.90
+Factory     0.30 -> 0.77
+```
+
+`variant()` ships six single-mechanism derivations — drop the capacity ceilings,
+switch activation, lengthen lead times, double the safety stock, change the
+fulfilment or allocation rule — each isolating exactly one decision so a
+difference can be attributed to it.
+
+The result is JSON-serialisable, and `scsim.viz` exposes it at `POST /api/compare`
+so a client can render the comparison without reimplementing any of it.
+
 ## Configuration, not code
 
 A scenario is data. The same document drives a script, a checked-in regression
