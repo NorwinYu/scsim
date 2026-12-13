@@ -206,6 +206,52 @@ class EdgeSpec:
 
 
 @dataclass(slots=True)
+class DisruptionSpec:
+    """A scheduled stop at one stage.
+
+    Discrete rather than continuous: the plant stops for a number of periods and
+    then restarts. Recovery is governed by lead times and policy, not by the
+    event itself, which is exactly what makes it interesting.
+    """
+
+    stage: str
+    start: int
+    weeks: int = 2
+    factor: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Any, *, path: str, known: set[str]) -> "DisruptionSpec":
+        if not isinstance(data, dict):
+            raise SpecError("expected an object", field_path=path)
+
+        stage = str(data.get("stage", "")).strip()
+        if stage not in known:
+            raise SpecError(f"unknown stage {stage!r}", field_path=f"{path}.stage")
+
+        start = int(data.get("start", 0))
+        if start < 0:
+            raise SpecError("start must be >= 0", field_path=f"{path}.start")
+
+        weeks = int(data.get("weeks", 2))
+        if weeks < 1:
+            raise SpecError("weeks must be >= 1", field_path=f"{path}.weeks")
+
+        factor = float(data.get("factor", 0.0))
+        if not 0.0 <= factor <= 1.0:
+            raise SpecError("factor must be between 0 and 1", field_path=f"{path}.factor")
+
+        return cls(stage=stage, start=start, weeks=weeks, factor=factor)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "start": self.start,
+            "weeks": self.weeks,
+            "factor": self.factor,
+        }
+
+
+@dataclass(slots=True)
 class DemandSpec:
     """End-customer demand generator.
 
@@ -274,6 +320,7 @@ class ScenarioSpec:
 
     stages: list[StageSpec]
     edges: list[EdgeSpec] = field(default_factory=list)
+    disruptions: list[DisruptionSpec] = field(default_factory=list)
     demand: DemandSpec = field(default_factory=DemandSpec)
     activation: str = "sync"
     tick_seconds: float = 0.85
@@ -315,6 +362,14 @@ class ScenarioSpec:
         ]
 
         known = {stage.id for stage in stages}
+
+        raw_disruptions = data.get("disruptions") or []
+        if not isinstance(raw_disruptions, list):
+            raise SpecError("disruptions must be an array", field_path="disruptions")
+        disruptions = [
+            DisruptionSpec.from_dict(item, path=f"disruptions[{index}]", known=known)
+            for index, item in enumerate(raw_disruptions)
+        ]
         for index, edge in enumerate(edges):
             for side, name in (("from", edge.source), ("to", edge.target)):
                 if name not in known:
@@ -335,6 +390,7 @@ class ScenarioSpec:
         return cls(
             stages=stages,
             edges=edges,
+            disruptions=disruptions,
             demand=DemandSpec.from_dict(data.get("demand"), path="demand"),
             activation=activation,
             tick_seconds=float(data.get("tick_seconds", 0.85)),
@@ -347,6 +403,7 @@ class ScenarioSpec:
             "name": self.name,
             "activation": self.activation,
             "edges": [edge.to_dict() for edge in self.edges],
+            "disruptions": [item.to_dict() for item in self.disruptions],
             "tick_seconds": self.tick_seconds,
             "seed": self.seed,
             "demand": self.demand.to_dict(),
@@ -438,6 +495,12 @@ def build_model(spec: ScenarioSpec) -> Model:
     """
     model = Model(activation=spec.activation, seed=spec.seed)
 
+    outages: dict[str, list[tuple[int, int, float]]] = {}
+    for item in spec.disruptions:
+        outages.setdefault(item.stage, []).append(
+            (item.start, item.start + item.weeks, item.factor)
+        )
+
     nodes: dict[str, SupplyNode] = {}
     for stage in spec.stages:
         node = SupplyNode(
@@ -450,6 +513,7 @@ def build_model(spec: ScenarioSpec) -> Model:
             lead_jitter=stage.lead_jitter,
             yield_mean=stage.yield_mean,
             yield_sd=stage.yield_sd,
+            outages=outages.get(stage.id, ()),
             policy=make_policy(stage.policy.name, stage.policy.params),
             forecaster=make_forecaster(stage.forecaster.name, stage.forecaster.params),
             allocation=make_allocation(stage.allocation.name, stage.allocation.params),

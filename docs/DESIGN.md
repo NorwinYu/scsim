@@ -293,6 +293,36 @@ point, everything else holds it fixed.
 The general lesson: any analysis that fixes the input has to state which
 parameter is the input.
 
+## 7g. Goods travel downstream, and that broke the model twice
+
+Adding outages exposed a flaw that had been invisible in every earlier scenario:
+**the downstream stage received whatever it ordered, regardless of whether the
+upstream ever shipped it.** Each node replenished itself from its own pipeline.
+
+The consequence was that a supplier could be completely stopped and the retailer
+three tiers below would never notice. Every service-level number the framework
+had produced was therefore optimistic, and the bullwhip curves were reproducing
+correctly for the wrong reason.
+
+Routing shipments downstream fixed it and immediately broke something else. With
+arrivals now lagging by the supplier's reaction time, the inventory position no
+longer counted goods that had been ordered but not yet shipped, so each stage
+re-ordered the same requirement every tick. Inventory ran to five hundred units,
+amplification to 192×.
+
+The repair is the standard one and should have been there from the start:
+`on_order` — ordered but not yet shipped — is part of the inventory position.
+With it, the original amplification figures come back (1.375 → 6.25) and the
+outage propagates.
+
+Two lessons, in order of importance:
+
+1. **A model that cannot fail in a plausible way is probably not modelling the
+   thing you think it is.** The chain looked healthy because it could not starve.
+2. **Fixing one accounting error usually reveals the next.** The second bug was
+   invisible until the first was fixed, and both were hidden by the same
+   convenience: a node that fed itself.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |

@@ -332,6 +332,10 @@ class Model:
     def get(self, aid: str) -> Agent:
         return self._by_id[aid]
 
+    def find(self, aid: str) -> Agent | None:
+        """Look up an agent, returning ``None`` when it is not registered."""
+        return self._by_id.get(aid)
+
     def __getitem__(self, aid: str) -> Agent:
         return self._by_id[aid]
 

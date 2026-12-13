@@ -73,10 +73,12 @@ class SupplyNode(Agent):
         "allocation",
         "fulfilment",
         "inventory",
+        "on_order",
         "capacity",
         "lead_jitter",
         "yield_mean",
         "yield_sd",
+        "outages",
         "backlog",           # per-customer dict, mirrors ``backlog_total``
         "transit",
         "inbox",             # per-customer dict, orders received this tick
@@ -104,6 +106,7 @@ class SupplyNode(Agent):
         lead_jitter: int = 0,
         yield_mean: float = 1.0,
         yield_sd: float = 0.0,
+        outages: Sequence[tuple[int, int, float]] = (),
     ) -> None:
         super().__init__(model, aid)
         self.kind = kind
@@ -114,8 +117,15 @@ class SupplyNode(Agent):
         self.fulfilment: FulfilmentPolicy = fulfilment or FairShare()
 
         self.inventory: float = float(init_inventory)
+        #: Ordered but not yet shipped. Counts toward the inventory position —
+        #: without it a node keeps re-ordering goods that are already on the
+        #: way, and the chain runs away.
+        self.on_order: float = 0.0
         self.capacity: float | None = None if capacity is None else float(capacity)
         self.lead_jitter = max(0, int(lead_jitter))
+        #: Scheduled disruptions as ``(start, end, availability)``.  Unlike
+        #: continuous noise, these are discrete: a plant stops, then restarts.
+        self.outages: list[tuple[int, int, float]] = list(outages)
         self.yield_mean = max(0.0, min(1.0, float(yield_mean)))
         self.yield_sd = max(0.0, float(yield_sd))
         self.backlog: dict[str, float] = {}
@@ -147,11 +157,36 @@ class SupplyNode(Agent):
         return sum(self.backlog.values())
 
     # -- messaging ---------------------------------------------------------- #
+    def schedule_arrival(self, due: int, quantity: float) -> None:
+        """Book goods that will physically arrive at ``due``.
+
+        Called by the *supplier*, not by the node itself. That direction matters:
+        a node cannot conjure stock by ordering, it can only receive what an
+        upstream stage actually shipped.
+        """
+        if quantity > 0:
+            self.transit.append((int(due), float(quantity)))
+            self.on_order = max(0.0, self.on_order - float(quantity))
+
     def receive_order(self, quantity: float, customer: str = EXTERNAL) -> None:
         """Enqueue demand from one customer (default: the end customer)."""
         if quantity <= 0:
             return
         self.inbox[customer] = self.inbox.get(customer, 0.0) + float(quantity)
+
+    # -- disruptions -------------------------------------------------------- #
+    def availability(self, tick: int) -> float:
+        """Throughput multiplier at ``tick`` given the scheduled outages.
+
+        Overlapping windows multiply, so two concurrent half-speed events
+        compound rather than being averaged — the pessimistic reading, and the
+        one that matches how a shutdown actually behaves.
+        """
+        factor = 1.0
+        for start, end, level in self.outages:
+            if start <= tick < end:
+                factor *= level
+        return factor
 
     # -- two-phase lifecycle ------------------------------------------------ #
     def decide(self) -> None:
@@ -172,6 +207,12 @@ class SupplyNode(Agent):
         shippable = min(available, required)
         if self.capacity is not None:
             shippable = min(shippable, self.capacity)
+
+        # A scheduled outage scales whatever throughput was available. An
+        # availability of zero is a full stop; 0.5 is a half-speed restart.
+        availability = self.availability(now)
+        if availability < 1.0:
+            shippable *= availability
         shipped = self.fulfilment.allocate(shippable, needs) if needs else {}
         new_backlog = {
             customer: needs[customer] - shipped.get(customer, 0.0)
@@ -180,12 +221,20 @@ class SupplyNode(Agent):
 
         new_inventory = available - sum(shipped.values())
         in_transit = sum(quantity for due, quantity in self.transit if due > now)
-        position = new_inventory + in_transit - sum(new_backlog.values())
+        position = (
+            new_inventory + in_transit + self.on_order - sum(new_backlog.values())
+        )
 
         forecast = self.forecaster.predict(self.history)
         total_order = self.policy.order(
             forecast=forecast, position=position, lead_time=self.lead_time
         )
+
+        # A stopped plant does not order parts either. Applying availability to
+        # the order as well as to the shipment is what stops a shutdown from
+        # being masked by phantom replenishment during the outage.
+        if availability < 1.0:
+            total_order = int(total_order * availability)
 
         supplier_ids = [supplier.aid for supplier in self.upstreams]
         split = (
@@ -220,11 +269,27 @@ class SupplyNode(Agent):
         self.order_out = int(intent["order"])
         self.history.append(intent["demand"])
 
-        # Drop the receipts that landed this tick, then schedule this order.
+        # Drop the receipts that landed this tick.
         now = self.model.t
         self.transit = [(due, qty) for due, qty in self.transit if due > now]
 
-        if intent["order"] > 0:
+        # Goods flow downstream: whatever was actually shipped becomes an
+        # arrival at that customer, after the customer's lead time. The end
+        # customer has no node, so those units simply leave the system.
+        for customer_id, quantity in intent["shipped"].items():
+            if quantity <= 0 or customer_id == EXTERNAL:
+                continue
+            customer = self.model.find(customer_id)
+            if customer is None:
+                # A named customer that was never registered cannot receive
+                # anything; treat it like the end customer rather than crashing.
+                continue
+            due = now + getattr(customer, "lead_time", self.lead_time)
+            customer.schedule_arrival(due, quantity)  # type: ignore[attr-defined]
+
+        # Orders flow upstream. A stage with no suppliers is the top of the
+        # modelled world and replenishes from an unmodelled external source.
+        if not self.upstreams and intent["order"] > 0:
             jitter = self.model.rng.randint(0, self.lead_jitter) if self.lead_jitter else 0
             delivered = float(intent["order"])
             if self.yield_sd > 0:
@@ -234,7 +299,7 @@ class SupplyNode(Agent):
                 delivered *= max(0.0, min(1.0, sample))
             elif self.yield_mean < 1.0:
                 delivered *= self.yield_mean
-            self.transit.append((now + self.lead_time + jitter, delivered))
+            self.schedule_arrival(now + self.lead_time + jitter, delivered)
 
         # Consume only what this tick's decision used.  Clearing the dict here
         # would erase orders that a downstream stage pushed moments earlier in
@@ -249,7 +314,13 @@ class SupplyNode(Agent):
 
         for supplier, quantity in intent["split"].items():
             if quantity:
+                self.on_order += float(quantity)
                 self.model[supplier].receive_order(quantity, customer=self.aid)  # type: ignore[attr-defined]
+
+        # A stage at the top of the modelled world replenishes from an
+        # unmodelled source, so its open orders are with that source.
+        if not self.upstreams:
+            self.on_order += float(intent["order"])
 
         log = self.model.log
         log.setdefault(f"{self.aid}.order", []).append(intent["order"])
@@ -270,10 +341,12 @@ class SupplyNode(Agent):
             "ship_out": self.ship_out,
             "arrived": self.arrived,
             "in_transit": round(sum(quantity for _, quantity in self.transit), 2),
+            "on_order": round(self.on_order, 2),
             "demand_in": round(self.history[-1], 2) if self.history else 0.0,
             "lead_time": self.lead_time,
             "lead_jitter": self.lead_jitter,
             "yield_mean": round(self.yield_mean, 3),
+            "availability": round(self.availability(self.model.t), 3),
             "capacity": self.capacity,
             "utilization": (
                 None

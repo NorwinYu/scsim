@@ -221,6 +221,32 @@ Two metrics separate the effects:
 
 Reporting only the second would hide a five-week outage behind a perfect score.
 
+## Disruptions
+
+Noise shifts a distribution; a stop has a *duration*. Disruptions are scheduled,
+discrete events:
+
+```json
+"disruptions": [
+  {"stage": "Supplier", "start": 9,  "weeks": 5, "factor": 0.0},
+  {"stage": "Factory",  "start": 26, "weeks": 6, "factor": 0.4}
+]
+```
+
+`factor` is the throughput multiplier during the window — `0.0` is a full stop,
+`0.4` is running at forty percent. Overlapping windows multiply, so two
+half-speed events compound rather than averaging.
+
+A stopped stage **neither ships nor orders**: applying the multiplier to shipments
+alone would let the chain replenish itself from nowhere during the outage, which
+is precisely the situation the event is meant to model.
+
+The interesting output is not the stop, it is the recovery. After the outage ends
+the chain overshoots — pushing hard to clear the backlog creates a fresh bulge
+further upstream — and settles back to its steady-state backlog rather than to
+zero, because this chain carries a small permanent shortage even when nothing
+goes wrong.
+
 ## Unreliable supply
 
 A stage can be given a stochastic lead time and a yield rate:
