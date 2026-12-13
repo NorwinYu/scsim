@@ -410,6 +410,7 @@ machine that produced it.
 
 ```bash
 python -m scsim report --scenario scenarios/five-stage.json --ticks 30 --out build/
+python -m scsim report --scenario scenarios/capacity-crunch.json --sweep capacity
 ```
 
 ```
@@ -431,13 +432,32 @@ event that caused it:
 - week 26–31: **Factory** — 40% throughput
 ```
 
+`--sweep PARAMETER` adds a sensitivity table and names the optimum, which turns
+the report from a description into a recommendation:
+
+```
+## Sensitivity — capacity
+
+| value | service | backlog | holding | stockout | capacity | total |
+|---|---|---|---|---|---|---|
+|  4 | 0.10 | 60.0 | 33 | 899 |  32 | **964** |
+| 10 | 0.44 | 14.7 | 16 | 220 |  80 | **317** |
+| 14 | 0.56 | 11.3 | 16 | 170 | 112 | **298** ← |
+| 18 | 0.61 |  9.6 | 16 | 145 | 144 | **305** |
+
+> Lowest total cost at **capacity = 14** (298 vs 964 at the bottom of the range).
+```
+
+The recommendation is stated with the cost ratios that produced it, because those
+ratios — not the model — decide where the minimum sits.
+
 Three artefacts, one run:
 
 | File | For |
 |---|---|
 | `report.md` | the summary a human reads first, including the caveat that a clean fill rate can hide a multi-week outage |
 | `report.csv` | tidy long format — one row per (week, stage) — for a spreadsheet or plotting library |
-| `report.json` | everything, including the scenario document and a stable digest of it |
+| `report.json` | everything, including the scenario document, the optional sensitivity run, and a stable digest of it |
 
 ```bash
 python -m scsim validate --scenario scenarios/dual-source.json

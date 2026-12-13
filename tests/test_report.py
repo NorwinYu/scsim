@@ -141,3 +141,42 @@ def test_report_mentions_a_demand_surge() -> None:
     document["demand"]["shock_length"] = 3
     text = build_report(ScenarioSpec.from_dict(document), ticks=14).to_markdown()
     assert "demand surge" in text
+
+
+def test_report_embeds_a_sensitivity_table() -> None:
+    from scsim.domains.supply import default_grid, sweep
+
+    spec = _spec()
+    grid = default_grid(spec, "capacity", steps=5)
+    sensitivity = sweep(spec, "capacity", grid, ticks=16)
+
+    report = build_report(spec, ticks=16, sweep=sensitivity)
+    text = report.to_markdown()
+
+    assert "## Sensitivity — capacity" in text
+    assert "Lowest total cost at" in text
+    assert report.to_dict()["sweep"] is not None
+    # every grid point appears in the table
+    for point in sensitivity.points:
+        assert f"| {point.value:g} |" in text
+
+
+def test_report_without_a_sweep_has_no_sensitivity_section() -> None:
+    text = build_report(_spec(), ticks=10).to_markdown()
+    assert "## Sensitivity" not in text
+
+
+def test_default_grid_brackets_the_current_setting() -> None:
+    """A grid that starts and ends at the optimum teaches nothing."""
+    from scsim.domains.supply import default_grid
+
+    document = _spec().to_dict()
+    document["stages"][1]["capacity"] = 7
+    spec = ScenarioSpec.from_dict(document)
+
+    grid = default_grid(spec, "capacity", steps=6)
+    assert grid[0] < 7 < grid[-1]
+    assert grid == sorted(grid)
+
+    stock = default_grid(spec, "safety_stock", steps=5)
+    assert stock[0] == 0.0 and stock[-1] > 4.0

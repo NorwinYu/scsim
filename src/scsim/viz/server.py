@@ -317,11 +317,18 @@ class Handler(BaseHTTPRequestHandler):
         """
         from urllib.parse import parse_qs
 
-        from ..domains.supply import build_report, compare, variant
+        from ..domains.supply import (
+            build_report,
+            compare,
+            default_grid,
+            sweep as run_sweep,
+            variant,
+        )
 
         query = parse_qs(urlparse(self.path).query)
         ticks = max(1, min(400, int(query.get("ticks", ["30"])[0])))
         variant_name = query.get("variant", [None])[0]
+        sweep_parameter = query.get("sweep", [None])[0]
 
         spec = self.runtime.spec
         comparison = None
@@ -332,7 +339,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
-        report = build_report(spec, ticks=ticks, comparison=comparison)
+        sensitivity = None
+        if sweep_parameter:
+            try:
+                grid = default_grid(spec, sweep_parameter, steps=8)
+                sensitivity = run_sweep(spec, sweep_parameter, grid, ticks=ticks)
+            except (ValueError, KeyError) as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+        report = build_report(
+            spec, ticks=ticks, comparison=comparison, sweep=sensitivity
+        )
         self._send_json(
             {
                 "digest": report.scenario_digest,

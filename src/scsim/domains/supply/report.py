@@ -30,6 +30,7 @@ from typing import Any, Sequence
 from .compare import Comparison
 from .metrics import summary
 from .spec import ScenarioSpec, build_model
+from .sweep import SweepResult
 
 FRAMEWORK_VERSION = "0.1.0"
 
@@ -44,6 +45,7 @@ class Report:
     summary: dict[str, Any]
     series: dict[str, dict[str, list[float]]]
     comparison: Comparison | None = None
+    sweep: SweepResult | None = None
     generated_at: str = ""
     notes: list[str] = field(default_factory=list)
 
@@ -66,6 +68,7 @@ class Report:
             "summary": self.summary,
             "series": self.series,
             "comparison": self.comparison.as_dict() if self.comparison else None,
+            "sweep": self.sweep.as_dict() if self.sweep else None,
             "notes": self.notes,
         }
 
@@ -172,6 +175,34 @@ class Report:
                 lines.append(f"- {stage}: {_fmt(factor)}x")
             lines.append("")
 
+        if self.sweep and self.sweep.points:
+            lines.append(f"## Sensitivity — {self.sweep.parameter}")
+            lines.append("")
+            lines.append(
+                "| value | service | backlog (mean) | inventory (mean) | holding | stockout | capacity | total |"
+            )
+            lines.append("|---|---|---|---|---|---|---|---|")
+            best = self.sweep.best
+            for point in self.sweep.points:
+                marker = " **←**" if best and point.value == best.value else ""
+                lines.append(
+                    f"| {point.value:g} | {point.service_mean:.2f} | {point.backlog_mean:.1f} | "
+                    f"{point.inventory_mean:.1f} | {point.holding_cost:.0f} | "
+                    f"{point.stockout_cost:.0f} | {point.capacity_cost:.0f} | "
+                    f"**{point.total_cost:.0f}**{marker} |"
+                )
+            lines.append("")
+            if best:
+                lines.append(
+                    f"> Lowest total cost at **{self.sweep.parameter} = {best.value:g}** "
+                    f"({best.total_cost:.0f} vs {self.sweep.points[0].total_cost:.0f} at the "
+                    f"bottom of the range). The curve is a trade-off, not a recommendation: "
+                    f"the cost ratios that produced it are "
+                    f"{self.sweep.costs.stockout_per_unit:g}:{self.sweep.costs.capacity_per_unit:g} "
+                    f"(stockout:capacity)."
+                )
+            lines.append("")
+
         if self.comparison:
             lines.append(f"## Comparison — A: {self.comparison.label_a} / B: {self.comparison.label_b}")
             lines.append("")
@@ -219,6 +250,7 @@ def build_report(
     *,
     ticks: int = 30,
     comparison: Comparison | None = None,
+    sweep: SweepResult | None = None,
     notes: Sequence[str] | None = None,
 ) -> Report:
     """Run ``spec`` for ``ticks`` periods and capture everything about the run."""
@@ -249,6 +281,7 @@ def build_report(
         summary=summary(model, demand=demand),
         series=series,
         comparison=comparison,
+        sweep=sweep,
         generated_at=_now(),
         notes=collected_notes,
     )

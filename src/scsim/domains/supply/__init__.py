@@ -34,7 +34,14 @@ from .replicate import (
     replicate,
 )
 from .report import Report, build_report
-from .sweep import CostModel, SweepPoint, SweepResult, linspace, sweep
+from .sweep import (
+    CostModel,
+    SweepPoint,
+    SweepResult,
+    default_grid,
+    linspace,
+    sweep,
+)
 from .runtime import ScenarioRuntime
 from .policies import (
     Constant,
@@ -120,6 +127,7 @@ __all__ = [
     "SweepResult",
     "SweepPoint",
     "CostModel",
+    "default_grid",
     "replicate",
     "compare_paired",
     "interval",

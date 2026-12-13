@@ -20,6 +20,8 @@ from .domains.supply import (
     ScenarioSpec,
     build_report,
     compare,
+    default_grid,
+    sweep,
     variant,
 )
 
@@ -39,6 +41,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    sensitivity = None
+    if args.sweep:
+        grid = default_grid(spec, args.sweep, steps=args.steps)
+        sensitivity = sweep(spec, args.sweep, grid, ticks=args.ticks)
+
     comparison = None
     if args.compare:
         try:
@@ -47,7 +54,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
-    report = build_report(spec, ticks=args.ticks, comparison=comparison)
+    report = build_report(
+        spec, ticks=args.ticks, comparison=comparison, sweep=sensitivity
+    )
 
     out = Path(args.out)
     if args.stdout:
@@ -63,6 +72,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
     print(f"  scenario digest : {report.scenario_digest}")
     print(f"  horizon         : {report.ticks} periods")
     print(f"  stages          : {len(report.scenario.stages)}")
+    if sensitivity and sensitivity.best:
+        print(
+            f"  sensitivity     : {args.sweep} — best {sensitivity.best.value:g} "
+            f"(cost {sensitivity.best.total_cost:.0f})"
+        )
     if comparison:
         moved = max(
             comparison.tiers,
@@ -110,6 +124,15 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--ticks", type=int, default=30, help="periods to simulate")
     report.add_argument("--out", default="report", help="output directory")
     report.add_argument("--compare", default=None, help="variant name to compare against")
+    report.add_argument(
+        "--sweep",
+        default=None,
+        metavar="PARAMETER",
+        help="add a sensitivity table for a knob (capacity, safety_stock, lead_time, ...)",
+    )
+    report.add_argument(
+        "--steps", type=int, default=8, help="grid points for --sweep (default: 8)"
+    )
     report.add_argument("--stdout", action="store_true", help="print markdown, write nothing")
     report.set_defaults(func=_cmd_report)
 

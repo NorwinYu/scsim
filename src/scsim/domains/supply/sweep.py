@@ -289,3 +289,41 @@ def linspace(start: float, stop: float, steps: int) -> list[float]:
         return [float(start)]
     step = (stop - start) / (steps - 1)
     return [float(start + step * index) for index in range(steps)]
+
+
+def default_grid(spec: ScenarioSpec, parameter: str, *, steps: int = 8) -> list[float]:
+    """A sensible range for ``parameter`` given a scenario.
+
+    Chosen so the first and last points are usually bad in opposite directions —
+    which is what makes a U-shaped answer visible. A grid that starts and ends at
+    the optimum teaches nothing.
+    """
+    if parameter == "capacity":
+        ceilings = [stage.capacity for stage in spec.stages if stage.capacity is not None]
+        anchor = sum(ceilings) / len(ceilings) if ceilings else 10.0
+        return linspace(max(1.0, anchor * 0.5), anchor * 2.25, steps)
+
+    if parameter == "safety_stock":
+        values = [
+            float(stage.policy.params.get("safety_stock", 4.0))
+            for stage in spec.stages
+            if stage.policy.name == "order_up_to"
+        ]
+        anchor = sum(values) / len(values) if values else 4.0
+        return linspace(0.0, anchor * 4.0, steps)
+
+    if parameter == "lead_time":
+        anchor = sum(stage.lead_time for stage in spec.stages) / max(1, len(spec.stages))
+        return linspace(1, max(3, round(anchor) + 4), steps)
+
+    if parameter == "lead_jitter":
+        return linspace(0, 3, steps)
+
+    if parameter == "yield_mean":
+        return linspace(0.6, 1.0, steps)
+
+    if parameter.startswith("demand."):
+        base = spec.demand.base or 4
+        return linspace(base * 0.5, base * 2.0, steps)
+
+    return linspace(0, 20, steps)
