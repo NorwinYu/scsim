@@ -28,7 +28,10 @@ DEFAULT_POLICY = {"name": "order_up_to", "params": {"safety_stock": 4.0}}
 DEFAULT_FORECASTER = {"name": "moving_average", "params": {"window": 4}}
 
 MIN_STAGES = 2
-MAX_STAGES = 8
+#: Validation ceiling. The editor offers far fewer because eight boxes is about
+#: as many as a person can compare at once, but a benchmark or a study may
+#: legitimately build a longer chain.
+MAX_STAGES = 64
 MAX_LEAD_TIME = 8
 
 

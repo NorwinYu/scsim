@@ -512,6 +512,30 @@ See [docs/EXTENDING.md](docs/EXTENDING.md) for building a domain package, and
 
 ---
 
+## Performance
+
+```bash
+python -m benchmarks
+```
+
+Measured on a laptop, Python 3.13, single core:
+
+| workload | time | throughput |
+|---|---|---|
+| 5 stages × 200 ticks | 8.4 ms | 23,900 ticks/s |
+| 20 stages × 200 ticks | 39.6 ms | 5,050 ticks/s |
+| 50 stages × 200 ticks | 84.8 ms | 2,360 ticks/s |
+| replicate, 24 seeds × 120 ticks | 172 ms | — |
+| paired compare, 24 seeds × 120 ticks | 350 ms | — |
+
+Cost is linear in stages and ticks. Two things had to be fixed to get there, and
+both were invisible until the benchmark existed: the activation order was being
+recomputed every tick (scanning every edge per node), and every snapshot probed
+each node twice — once for the node list, once again for the edge flows.
+
+The numbers are not impressive in absolute terms, and are not meant to be. They
+are here so that "it scales" is a measurement rather than a claim.
+
 ## Testing
 
 ```bash

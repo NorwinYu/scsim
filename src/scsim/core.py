@@ -187,17 +187,29 @@ class Topology:
     def __init__(self) -> None:
         self._edges: list[Edge] = []
         self._nodes: list[str] = []
+        # Orderings are recomputed only when the graph changes. Every tick asks
+        # for the activation order, and recomputing it scans every edge per node
+        # — quadratic in the chain length, which showed up the moment a
+        # benchmark used fifty stages.
+        self._order_cache: list[str] | None = None
+        self._depth_cache: dict[str, int] | None = None
 
     # -- construction ------------------------------------------------------- #
+    def _invalidate(self) -> None:
+        self._order_cache = None
+        self._depth_cache = None
+
     def add_node(self, aid: str) -> None:
         if aid not in self._nodes:
             self._nodes.append(aid)
+            self._invalidate()
 
     def link(self, src: str, dst: str, lead_time: int = 2) -> Edge:
         self.add_node(src)
         self.add_node(dst)
         edge = Edge(src=src, dst=dst, lead_time=lead_time)
         self._edges.append(edge)
+        self._invalidate()
         return edge
 
     # -- accessors ---------------------------------------------------------- #
@@ -236,6 +248,8 @@ class Topology:
         suppliers, and so on.  Raises ``ValueError`` if the graph has a cycle,
         because a cyclic supply network has no well-defined activation order.
         """
+        if self._order_cache is not None:
+            return list(self._order_cache)
         if not self._edges:
             return list(self._nodes)
 
@@ -253,7 +267,8 @@ class Topology:
 
         if len(ordered) != len(self._nodes):
             raise ValueError("supply topology contains a cycle")
-        return ordered
+        self._order_cache = ordered
+        return list(ordered)
 
     def depth_map(self) -> dict[str, int]:
         """Distance from the end customer, in edges.
@@ -261,13 +276,16 @@ class Topology:
         Used by the visualizer to place a branching network in layers: the
         retailer sits at depth 0, its suppliers at depth 1, and so on.
         """
+        if self._depth_cache is not None:
+            return dict(self._depth_cache)
         if not self._edges:
             return {node: 0 for node in self._nodes}
         depth: dict[str, int] = {}
         for node in self.reverse_topological():
             consumers = self.downstreams_of(node)
             depth[node] = 0 if not consumers else 1 + max(depth[c] for c in consumers)
-        return depth
+        self._depth_cache = depth
+        return dict(depth)
 
     def chain_order(self) -> list[str]:
         """Node ids ordered downstream -> upstream.
@@ -321,12 +339,14 @@ class Model:
 
         self.frames: list[dict[str, Any]] = []
         self.log: OrderedDict[str, list[float]] = OrderedDict()
+        self._order_cache: AgentSet | None = None
 
     # -- assembly ----------------------------------------------------------- #
     def register(self, agent: Agent) -> Agent:
         self.agents.add(agent)
         self._by_id[agent.aid] = agent
         self.topology.add_node(agent.aid)
+        self._order_cache = None
         return agent
 
     def get(self, aid: str) -> Agent:
@@ -389,11 +409,22 @@ class Model:
         return frame
 
     def _activation_order(self) -> AgentSet:
-        """Agents in chain order, falling back to registration order."""
+        """Agents in chain order, falling back to registration order.
+
+        Cached: the order only changes when the model is rebuilt, and building a
+        fresh ``AgentSet`` on every tick is pure allocation.
+        """
+        if self._order_cache is not None:
+            return self._order_cache
+
         chain = self.topology.chain_order()
-        if len(chain) != len(self.agents):
-            return self.agents
-        return AgentSet(self._by_id[aid] for aid in chain if aid in self._by_id)
+        resolved = (
+            self.agents
+            if len(chain) != len(self.agents)
+            else AgentSet(self._by_id[aid] for aid in chain if aid in self._by_id)
+        )
+        self._order_cache = resolved
+        return resolved
 
     def run(self, ticks: int) -> list[dict[str, Any]]:
         return [self.step() for _ in range(ticks)]
@@ -401,12 +432,15 @@ class Model:
     # -- observation -------------------------------------------------------- #
     def snapshot(self, *, demand: int | None = None) -> dict[str, Any]:
         nodes = self.agents.probes()
+        # Reuse the probes already taken: probing twice per node per tick is the
+        # dominant cost of observation once a network has more than a few stages.
+        by_id = {node["id"]: node for node in nodes}
         edges = [
             {
                 "src": edge.src,
                 "dst": edge.dst,
                 "lead_time": edge.lead_time,
-                "flow": float(self._by_id[edge.dst].probe().get("order_out", 0)),
+                "flow": float(by_id.get(edge.dst, {}).get("order_out", 0)),
             }
             for edge in self.topology.edges
         ]
