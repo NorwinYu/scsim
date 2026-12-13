@@ -109,3 +109,35 @@ def test_report_handles_short_and_long_horizons(ticks: int) -> None:
     assert len(report.demand) == ticks
     csv_rows = list(csv.DictReader(io.StringIO(report.to_csv())))
     assert len(csv_rows) == ticks * 3
+
+
+def test_report_records_the_scheduled_events() -> None:
+    """A dip in the series is unreadable without the schedule that caused it."""
+    document = _spec().to_dict()
+    document["disruptions"] = [
+        {"stage": "Factory", "start": 4, "weeks": 3, "factor": 0.0},
+        {"stage": "Supplier", "start": 10, "weeks": 2, "factor": 0.4},
+    ]
+    text = build_report(ScenarioSpec.from_dict(document), ticks=16).to_markdown()
+
+    assert "## Schedule" in text
+    assert "week 4–6" in text and "Factory" in text
+    assert "full stop" in text
+    assert "40% throughput" in text
+
+
+def test_report_omits_the_schedule_when_nothing_is_scheduled() -> None:
+    document = _spec().to_dict()
+    document["disruptions"] = []
+    document["demand"]["auto_shock_week"] = 0
+    text = build_report(ScenarioSpec.from_dict(document), ticks=12).to_markdown()
+    assert "## Schedule" not in text
+
+
+def test_report_mentions_a_demand_surge() -> None:
+    document = _spec().to_dict()
+    document["disruptions"] = []
+    document["demand"]["auto_shock_week"] = 5
+    document["demand"]["shock_length"] = 3
+    text = build_report(ScenarioSpec.from_dict(document), ticks=14).to_markdown()
+    assert "demand surge" in text

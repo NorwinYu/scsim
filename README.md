@@ -420,6 +420,17 @@ report written to /path/build
   comparison      : no_capacity (largest service change: Factory +0.47)
 ```
 
+The markdown opens with the **schedule** — every disruption window and any
+scheduled demand surge — because a dip in the series is unreadable without the
+event that caused it:
+
+```
+## Schedule
+
+- week 9–13: **Supplier** — full stop
+- week 26–31: **Factory** — 40% throughput
+```
+
 Three artefacts, one run:
 
 | File | For |

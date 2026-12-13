@@ -116,6 +116,29 @@ class Report:
         lines.append("```")
         lines.append("")
 
+        # The schedule belongs in the artefact: a reader looking at a dip in the
+        # series needs to know what was scheduled, and when.
+        schedule = []
+        for item in self.scenario.disruptions:
+            state = (
+                "full stop" if item.factor <= 0 else f"{round(item.factor * 100)}% throughput"
+            )
+            schedule.append(
+                f"- week {item.start}–{item.start + item.weeks - 1}: "
+                f"**{item.stage}** — {state}"
+            )
+        surge = self.scenario.demand.auto_shock_week
+        if surge > 0:
+            schedule.append(
+                f"- week {surge}–{surge + self.scenario.demand.shock_length - 1}: "
+                f"demand surge to {self.scenario.demand.peak}"
+            )
+        if schedule:
+            lines.append("## Schedule")
+            lines.append("")
+            lines.extend(schedule)
+            lines.append("")
+
         lines.append("## Per-stage results")
         lines.append("")
         lines.append(
