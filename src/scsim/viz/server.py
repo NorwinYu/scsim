@@ -113,6 +113,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(self.runtime.current_frame())
         elif route == "/api/stream":
             self._stream()
+        elif route == "/api/report":
+            if not hasattr(self.runtime, "spec"):
+                self._send_json(
+                    {"error": "this runtime does not expose a scenario"},
+                    status=HTTPStatus.NOT_IMPLEMENTED,
+                )
+                return
+            self._report()
         elif route == "/favicon.ico":
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Content-Length", "0")
@@ -179,6 +187,40 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"ok": True, "state": runtime.state()})
+
+    def _report(self) -> None:
+        """Render the current scenario as downloadable artefacts.
+
+        Returned as one JSON envelope of strings so a browser can save all three
+        files from a single request.
+        """
+        from urllib.parse import parse_qs
+
+        from ..domains.supply import build_report, compare, variant
+
+        query = parse_qs(urlparse(self.path).query)
+        ticks = max(1, min(400, int(query.get("ticks", ["30"])[0])))
+        variant_name = query.get("variant", [None])[0]
+
+        spec = self.runtime.spec
+        comparison = None
+        if variant_name:
+            try:
+                comparison = compare(spec, variant(spec, variant_name), ticks=ticks)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+        report = build_report(spec, ticks=ticks, comparison=comparison)
+        self._send_json(
+            {
+                "digest": report.scenario_digest,
+                "markdown": report.to_markdown(),
+                "json": report.to_json(),
+                "csv": report.to_csv(),
+                "filename": _slug(spec.name),
+            }
+        )
 
     def _compare(self) -> None:
         """Run the current scenario against a named variant, offline.
@@ -259,6 +301,14 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
         self.wfile.flush()
+
+
+def _slug(value: str) -> str:
+    """Filesystem-safe stem derived from a scenario name."""
+    cleaned = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value.lower())
+    while "--" in cleaned:
+        cleaned = cleaned.replace("--", "-")
+    return cleaned.strip("-") or "report"
 
 
 class VizServer(ThreadingHTTPServer):

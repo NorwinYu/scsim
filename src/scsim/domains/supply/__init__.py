@@ -24,6 +24,7 @@ from .metrics import (
 )
 from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
 from .compare import VARIANT_LABELS, Comparison, TierDelta, compare, variant
+from .report import Report, build_report
 from .runtime import ScenarioRuntime
 from .policies import (
     Constant,
@@ -102,4 +103,6 @@ __all__ = [
     "Comparison",
     "TierDelta",
     "VARIANT_LABELS",
+    "build_report",
+    "Report",
 ]

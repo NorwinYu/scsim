@@ -237,6 +237,25 @@ None of these are rendering problems, so none of them belong in the client. The
 comparison lives in the domain package and is exposed over HTTP; the demo merely
 draws what it returns.
 
+## 7d. A report must be recomputable, not merely readable
+
+The report exists because a demo and an artefact answer different questions. The
+demo asks "does this make sense"; the report asks "can I check it, in six months,
+without you".
+
+That requirement drives three contents which a pretty summary would omit: the
+full scenario document, the materialised demand, and the per-tick series. With
+those, any figure can be re-derived; without them, the reader has to trust the
+table.
+
+The **scenario digest** — the first 16 hex characters of a SHA-256 over the
+canonicalised document — exists so a report can be tied to its input. It is not a
+security control; it is the difference between "a report from last month" and "a
+report of *this* scenario".
+
+CSV is tidy (one row per week per stage) rather than wide, because wide format
+requires deciding what a column means and that decision belongs to the consumer.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |

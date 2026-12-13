@@ -283,6 +283,41 @@ except SpecError as exc:
 
 ---
 
+## Reports
+
+A screenshot is not evidence. `build_report()` produces a self-contained record —
+the source scenario, the demand that was replayed, every per-tick series, the
+aggregates — so a reader can recompute any number in it without access to the
+machine that produced it.
+
+```bash
+python -m scsim report --scenario scenarios/five-stage.json --ticks 30 --out build/
+```
+
+```
+report written to /path/build
+  scenario digest : 04c0745dc7a5d64f
+  horizon         : 30 periods
+  stages          : 4
+  comparison      : no_capacity (largest service change: Factory +0.47)
+```
+
+Three artefacts, one run:
+
+| File | For |
+|---|---|
+| `report.md` | the summary a human reads first, including the caveat that a clean fill rate can hide a multi-week outage |
+| `report.csv` | tidy long format — one row per (week, stage) — for a spreadsheet or plotting library |
+| `report.json` | everything, including the scenario document and a stable digest of it |
+
+```bash
+python -m scsim validate --scenario scenarios/dual-source.json
+python -m scsim variants
+```
+
+`scsim.viz` serves the same artefacts at `GET /api/report`, so a client can
+download exactly what the server just simulated rather than reconstructing it.
+
 ## Visualization
 
 `scsim.viz` ships a dependency-free HTTP + Server-Sent-Events host. It serves a
@@ -302,6 +337,8 @@ server.serve_forever()
 |---|---|
 | `GET /api/meta` | Scenario document, policy catalog, limits |
 | `GET /api/frame` | Latest frame (for polling clients) |
+| `GET /api/report` | Markdown, CSV and JSON artefacts for the current scenario |
+| `POST /api/compare` | Run the scenario against a named variant |
 | `GET /api/stream` | SSE stream of frames |
 | `POST /api/control` | `play` / `pause` / `step` / `reset` / `shock` / `speed` |
 | `POST /api/scenario` | Validate and hot-swap a scenario document |
