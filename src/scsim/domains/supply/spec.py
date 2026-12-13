@@ -81,6 +81,7 @@ class StageSpec:
     forecaster: PolicySpec = field(
         default_factory=lambda: PolicySpec("moving_average", {"window": 4})
     )
+    capacity: int | None = None
     allocation: PolicySpec = field(default_factory=lambda: PolicySpec("even"))
     fulfilment: PolicySpec = field(default_factory=lambda: PolicySpec("fair_share"))
 
@@ -112,11 +113,19 @@ class StageSpec:
         if init_inventory < 0:
             raise SpecError("init_inventory must be >= 0", field_path=f"{path}.init_inventory")
 
+        raw_capacity = data.get("capacity")
+        capacity: int | None = None
+        if raw_capacity is not None:
+            capacity = int(raw_capacity)
+            if capacity < 0:
+                raise SpecError("capacity must be >= 0", field_path=f"{path}.capacity")
+
         return cls(
             id=sid,
             kind=kind,
             lead_time=lead_time,
             init_inventory=init_inventory,
+            capacity=capacity,
             policy=PolicySpec.from_dict(
                 data.get("policy") or DEFAULT_POLICY, path=f"{path}.policy"
             ),
@@ -138,6 +147,7 @@ class StageSpec:
             "kind": self.kind,
             "lead_time": self.lead_time,
             "init_inventory": self.init_inventory,
+            "capacity": self.capacity,
             "policy": self.policy.to_dict(),
             "forecaster": self.forecaster.to_dict(),
             "allocation": self.allocation.to_dict(),
@@ -393,6 +403,7 @@ def build_model(spec: ScenarioSpec) -> Model:
             kind=NodeKind(stage.kind),
             lead_time=stage.lead_time,
             init_inventory=stage.init_inventory,
+            capacity=stage.capacity,
             policy=make_policy(stage.policy.name, stage.policy.params),
             forecaster=make_forecaster(stage.forecaster.name, stage.forecaster.params),
             allocation=make_allocation(stage.allocation.name, stage.allocation.params),

@@ -203,6 +203,23 @@ The consequence is visible in the shipped dual-source scenario: two suppliers
 are ordered from evenly, but the one with the longer lead time carries a lower
 service level. No single stage decided that; the network did.
 
+## 7b. Capacity had to bind before allocation
+
+The first implementation capped shipments after choosing who to serve, which
+produced an incoherent state: a stage promised its customers more than it could
+move, so the backlog it recorded disagreed with what actually left the dock.
+
+Applying the ceiling first is not a detail. It changes the question from "how do
+I divide what I have" to "how do I divide what I can move", and those have
+different answers whenever capacity is the binding constraint.
+
+It also exposed a metric bug worth recording. `service_level` was originally
+`1 - sum(backlog) / sum(demand)`, which double-counts: a unit unserved for six
+ticks appears six times, so a modest outage drove the score to zero while a real
+one was indistinguishable. The definition now counts *ticks with an outstanding
+backlog*, and `fill_rate` is reported alongside it because the two answer
+different questions — and one of them always reads 1.00.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |
@@ -222,9 +239,10 @@ service level. No single stage decided that; the network did.
    accepting one would mean producing results nobody can interpret.
 2. **Deterministic lead times only.** Stochastic lead times would require a
    per-order arrival schedule rather than a fixed-length ring buffer.
-3. **No resource contention.** Nodes never compete for shared capacity. Adding
-   it means introducing a shared object with its own `decide`/`commit` — a
-   design that is sketched but not implemented.
+3. **Capacity is per node, not shared.** A stage can have its own throughput
+   ceiling; several stages cannot yet contend for one pool. Shared capacity
+   means a resource object with its own `decide`/`commit`, and reproducing the
+   failure mode of "everyone books the same slot" is the point of adding it.
 4. **SSE, not WebSocket.** Sufficient for server-to-client frame push, which is
    all the protocol needs; commands travel over ordinary POST.
 

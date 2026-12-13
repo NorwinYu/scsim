@@ -194,6 +194,33 @@ still ends up with a visibly worse service level — an outcome no single-agent
 model produces, because it is a property of the network rather than of any one
 stage.
 
+## Throughput ceilings
+
+A stage may declare `capacity`, the maximum it can move in one tick. `null` means
+unconstrained.
+
+```json
+{"id": "Factory", "kind": "factory", "capacity": 8}
+```
+
+Capacity binds **before** allocation, so a stage that can move eight units
+decides who gets those eight rather than promising twenty and failing later.
+
+The interesting result is not the shortage — it is the hoarding. A
+capacity-constrained stage accumulates inventory *and* backlog simultaneously:
+it has the goods, it cannot move them, and its customers wait. In the shipped
+capacity scenario the factory sits at 100% utilisation with 108 units on hand and
+a growing backlog, while the retailer downstream is fully served.
+
+Two metrics separate the effects:
+
+| Metric | Question | Typical reading |
+|---|---|---|
+| `service_level` | In what fraction of ticks was every order filled? | 0.30 at the constrained factory |
+| `fill_rate` | Of everything ordered, how much was ever delivered? | 1.00 — the backlog clears eventually |
+
+Reporting only the second would hide a five-week outage behind a perfect score.
+
 ## Configuration, not code
 
 A scenario is data. The same document drives a script, a checked-in regression
@@ -299,8 +326,8 @@ This framework is deliberately narrow.
   with allocation rules, multi-customer fulfilment rules, heterogeneous
   per-stage policies, lead times, demand shocks, synchronous and asynchronous
   activation.
-- **Not supported out of the box:** capacity constraints, stochastic lead times,
-  price and contract mechanics, transshipment between peers.
+- **Not supported out of the box:** stochastic lead times, price and contract
+  mechanics, transshipment between peers, capacity shared across nodes.
 - **Never a goal:** being a general-purpose OR solver or a replacement for a
   commercial digital-twin platform.
 

@@ -24,8 +24,10 @@ class TierMetric:
     order_mean: float
     inventory_mean: float
     backlog_mean: float
-    service_level: float
+    service_level: float        # fraction of ticks with every order filled
+    fill_rate: float            # units shipped / units ordered, cumulative
     bullwhip: float
+    capacity_hit_rate: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -36,7 +38,13 @@ class TierMetric:
             "inventory_mean": round(self.inventory_mean, 2),
             "backlog_mean": round(self.backlog_mean, 3),
             "service_level": round(self.service_level, 4),
+            "fill_rate": round(self.fill_rate, 4),
             "bullwhip": None if self.bullwhip != self.bullwhip else round(self.bullwhip, 3),
+            "capacity_hit_rate": (
+                None
+                if self.capacity_hit_rate is None
+                else round(self.capacity_hit_rate, 3)
+            ),
         }
 
 
@@ -71,13 +79,34 @@ def tier_metrics(
         backlogs = _series(model, "backlog", aid)
         received = _series(model, "demand", aid)
 
+        # Two different questions, two different numbers:
+        #
+        # * service level  — in what fraction of ticks was every order filled?
+        #   This is the operational measure, and the one a planner is judged on.
+        # * fill rate      — of everything ordered over the run, how much was
+        #   eventually delivered?  A backlog that is served next month always
+        #   pushes this to 1.0, which is why it cannot be the headline number.
+        shipped_series = _series(model, "ship", aid)
         total_demand = sum(received)
-        total_short = sum(backlogs)
         service = 1.0
-        if total_demand > 0:
-            service = max(0.0, min(1.0, (total_demand - total_short) / total_demand))
+        if backlogs:
+            service = 1.0 - (sum(1 for value in backlogs if value > 1e-9) / len(backlogs))
+        fill = 1.0
+        if total_demand > 0 and shipped_series:
+            fill = max(0.0, min(1.0, sum(shipped_series) / total_demand))
 
         coefficient = _bullwhip(orders, baseline) if len(orders) > 1 else float("nan")
+
+        # Fraction of ticks spent at the throughput ceiling.  A high hit rate
+        # with a low service level means the stage is a bottleneck, not a
+        # victim of its own ordering policy.
+        capacity = node.probe().get("capacity")
+        hit_rate: float | None = None
+        if capacity:
+            shipments = _series(model, "ship", aid)
+            if shipments:
+                hit = sum(1 for value in shipments if value >= capacity - 1e-9)
+                hit_rate = hit / len(shipments)
 
         results.append(
             TierMetric(
@@ -88,7 +117,9 @@ def tier_metrics(
                 inventory_mean=mean(inventories),
                 backlog_mean=mean(backlogs),
                 service_level=service,
+                fill_rate=fill,
                 bullwhip=coefficient,
+                capacity_hit_rate=hit_rate,
             )
         )
     return results

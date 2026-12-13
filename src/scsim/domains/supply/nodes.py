@@ -53,6 +53,10 @@ class SupplyNode(Agent):
         How an order is split when several suppliers are available.
     fulfilment:
         How shippable units are divided when several customers are waiting.
+    capacity:
+        Throughput ceiling in units per tick.  ``None`` means unconstrained.
+        A binding ceiling is the most common real-world cause of rationing:
+        the stage has the stock but cannot move it fast enough.
 
     Notes
     -----
@@ -70,6 +74,7 @@ class SupplyNode(Agent):
         "allocation",
         "fulfilment",
         "inventory",
+        "capacity",
         "backlog",           # per-customer dict, mirrors ``backlog_total``
         "pipeline",
         "inbox",             # per-customer dict, orders received this tick
@@ -93,6 +98,7 @@ class SupplyNode(Agent):
         forecaster: Forecaster | None = None,
         allocation: AllocationPolicy | None = None,
         fulfilment: FulfilmentPolicy | None = None,
+        capacity: float | None = None,
     ) -> None:
         super().__init__(model, aid)
         self.kind = kind
@@ -103,6 +109,7 @@ class SupplyNode(Agent):
         self.fulfilment: FulfilmentPolicy = fulfilment or FairShare()
 
         self.inventory: float = float(init_inventory)
+        self.capacity: float | None = None if capacity is None else float(capacity)
         self.backlog: dict[str, float] = {}
         self.pipeline: deque[float] = deque([0.0] * self.lead_time)
         self.inbox: dict[str, float] = {}
@@ -148,7 +155,11 @@ class SupplyNode(Agent):
         }
         required = sum(needs.values())
 
+        # Capacity binds *before* allocation: a stage that can only move 6 units
+        # must decide who gets those 6, not promise all 20 and fail later.
         shippable = min(available, required)
+        if self.capacity is not None:
+            shippable = min(shippable, self.capacity)
         shipped = self.fulfilment.allocate(shippable, needs) if needs else {}
         new_backlog = {
             customer: needs[customer] - shipped.get(customer, 0.0)
@@ -180,6 +191,8 @@ class SupplyNode(Agent):
             "split": split,
             "forecast": forecast,
             "demand": sum(self.inbox.values()),
+            "shippable": shippable,
+            "required": required,
             # Exactly what this tick consumed from the inbox.  Anything that
             # arrives during the commit phase must survive to the next tick.
             "consumed": dict(self.inbox),
@@ -217,6 +230,7 @@ class SupplyNode(Agent):
         log = self.model.log
         log.setdefault(f"{self.aid}.order", []).append(intent["order"])
         log.setdefault(f"{self.aid}.demand", []).append(intent["demand"])
+        log.setdefault(f"{self.aid}.ship", []).append(self.ship_out)
         log.setdefault(f"{self.aid}.inventory", []).append(self.inventory)
         log.setdefault(f"{self.aid}.backlog", []).append(self.backlog_total)
         log.setdefault(f"{self.aid}.forecast", []).append(intent["forecast"])
@@ -234,6 +248,12 @@ class SupplyNode(Agent):
             "in_transit": round(sum(self.pipeline), 2),
             "demand_in": round(self.history[-1], 2) if self.history else 0.0,
             "lead_time": self.lead_time,
+            "capacity": self.capacity,
+            "utilization": (
+                None
+                if not self.capacity
+                else round(min(1.0, float(self.ship_out) / self.capacity), 3)
+            ),
             "upstreams": [node.aid for node in self.upstreams],
             "downstreams": [node.aid for node in self.downstreams],
         }
