@@ -1,0 +1,256 @@
+"""HTTP + Server-Sent-Events host.
+
+A deliberately small surface: six endpoints, no framework, no build step.  The
+visualization is a *view* over the frame stream, so any client — a browser, a
+notebook, a test harness — can consume the same data.
+
+======  ==================================================================
+Route   Purpose
+======  ==================================================================
+GET /                the application's single-page client
+GET /static/<path>   static assets, confined to the configured directory
+GET /api/meta        scenario document, extension catalog, limits
+GET /api/frame       latest frame (polling clients)
+GET /api/stream      Server-Sent Events stream of frames
+POST /api/control    playback commands: play/pause/reset/step/shock/speed
+POST /api/scenario   validate and hot-swap the scenario document
+======  ==================================================================
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import queue
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from .runtime import SimRuntime
+
+_SSE_PREAMBLE = "retry: 1500\n\n"
+
+#: Sent to the client on every tick so it can distinguish a fresh model.
+_FRAME_KEYS = ("week", "demand", "nodes", "edges")
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Request handler bound to a runtime and a static root."""
+
+    runtime: SimRuntime
+    static_dir: Path
+    server_version = "scsim/0.1"
+    protocol_version = "HTTP/1.1"
+
+    # -- plumbing ----------------------------------------------------------- #
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        if getattr(self.server, "verbose", False):
+            super().log_message(format, *args)
+
+    def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_file(self, path: Path) -> None:
+        root = self.static_dir.resolve()
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(root)
+        except (ValueError, OSError):
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        if not resolved.is_file():
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        suffix = resolved.suffix.lower()
+        content_type = {
+            ".js": "text/javascript",
+            ".mjs": "text/javascript",
+            ".css": "text/css",
+            ".html": "text/html",
+            ".json": "application/json",
+            ".svg": "image/svg+xml",
+        }.get(suffix) or mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+
+        data = resolved.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw or b"{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid JSON body") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("body must be a JSON object")
+        return payload
+
+    # -- routes ------------------------------------------------------------- #
+    def do_GET(self) -> None:  # noqa: N802
+        route = urlparse(self.path).path
+        if route in ("/", "/index.html"):
+            self._send_file(self.static_dir / "index.html")
+        elif route.startswith("/static/"):
+            self._send_file(self.static_dir / route[len("/static/") :])
+        elif route == "/api/meta":
+            self._send_json(self.runtime.meta())
+        elif route == "/api/frame":
+            self._send_json(self.runtime.current_frame())
+        elif route == "/api/stream":
+            self._stream()
+        elif route == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:  # noqa: N802
+        route = urlparse(self.path).path
+        if route == "/api/control":
+            self._control()
+        elif route == "/api/scenario":
+            if not hasattr(self.runtime, "apply_spec"):
+                self._send_json(
+                    {"error": "this runtime does not accept scenario documents"},
+                    status=HTTPStatus.NOT_IMPLEMENTED,
+                )
+                return
+            self._scenario()
+        else:
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+
+    # -- command handlers --------------------------------------------------- #
+    def _control(self) -> None:
+        try:
+            command = self._read_json()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        action = str(command.get("action", "")).lower()
+        runtime = self.runtime
+        try:
+            if action == "play":
+                runtime.set_playing(True)
+            elif action == "pause":
+                runtime.set_playing(False)
+            elif action == "toggle":
+                runtime.set_playing(not runtime.playing)
+            elif action == "reset":
+                runtime.reset()
+            elif action == "step":
+                runtime.set_playing(False)
+                runtime.step_once()
+            elif action == "shock":
+                runtime.inject_shock()
+            elif action == "speed":
+                runtime.set_speed(float(command.get("value", 1.0)))
+            else:
+                self._send_json(
+                    {"error": f"unknown action: {action!r}"}, status=HTTPStatus.BAD_REQUEST
+                )
+                return
+        except (KeyError, TypeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        self._send_json({"ok": True, "state": runtime.state()})
+
+    def _scenario(self) -> None:
+        try:
+            document = self._read_json()
+            state = self.runtime.apply_spec(document)
+        except ValueError as exc:
+            field = getattr(exc, "field_path", "")
+            self._send_json(
+                {"error": str(exc), "field": field}, status=HTTPStatus.UNPROCESSABLE_ENTITY
+            )
+            return
+        self._send_json({"ok": True, "state": state})
+
+    # -- SSE ---------------------------------------------------------------- #
+    def _stream(self) -> None:
+        channel = self.runtime.subscribe()
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.write(_SSE_PREAMBLE.encode("utf-8"))
+            self.wfile.flush()
+
+            # Prime a mid-run connection so the scene is never empty.
+            self._write_event(self.runtime.current_frame())
+
+            while True:
+                try:
+                    frame = channel.get(timeout=15.0)
+                except queue.Empty:
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+                    continue
+                self._write_event(frame)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            self.runtime.unsubscribe(channel)
+
+    def _write_event(self, frame: dict[str, Any]) -> None:
+        payload = {key: frame[key] for key in _FRAME_KEYS if key in frame}
+        payload["playing"] = frame.get("playing")
+        payload["speed"] = frame.get("speed")
+        payload["activation"] = frame.get("activation")
+        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+
+class VizServer(ThreadingHTTPServer):
+    """Threaded HTTP server carrying a shared runtime and a static root."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        runtime: SimRuntime,
+        static_dir: Path,
+        *,
+        verbose: bool = False,
+    ) -> None:
+        super().__init__(address, Handler)
+        self.runtime = runtime
+        self.verbose = verbose
+        Handler.runtime = runtime
+        Handler.static_dir = Path(static_dir)
+
+
+def serve(
+    runtime: SimRuntime,
+    static_dir: str | Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    verbose: bool = False,
+) -> VizServer:
+    """Bind a server without blocking; the caller runs ``serve_forever``."""
+    return VizServer((host, port), runtime, Path(static_dir), verbose=verbose)

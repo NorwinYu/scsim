@@ -1,0 +1,221 @@
+# Design notes
+
+This document records *why* the kernel looks the way it does. It is written for
+the person who will have to change it, and it assumes you will disagree with
+some of it — that is the point of writing it down.
+
+---
+
+## 1. The problem being solved
+
+Agent-based modelling has a documentation problem disguised as a technical one.
+Two models that both claim to "simulate a supply chain" can disagree completely
+because they made different, unstated choices:
+
+1. **Activation order.** Does an agent see its neighbour's update from this tick
+   or the previous one?
+2. **What is shared.** Is inventory a property of an agent, or of an edge, or a
+   global array?
+3. **Time granularity.** Is a tick a day, a week, or "the next event"?
+4. **Boundary conditions.** Where does exogenous demand enter, and what happens
+   at the ends of the chain?
+
+Most frameworks answer these implicitly, inside the loop. `scsim` answers them
+explicitly, in types, so that a reviewer can see the answer in a diff.
+
+---
+
+## 2. Two-phase activation
+
+### The decision
+
+`Agent` exposes `decide()` and `commit()` rather than a single `step()`.
+
+### The reasoning
+
+The classical way to implement synchronous activation is to snapshot the world,
+run everyone against the snapshot, then install the results. That is correct but
+expensive and forces every field to be copyable, which pushes you toward
+array-of-structs and away from objects.
+
+The two-phase protocol gets the same guarantee for free: `decide()` may not
+mutate state another agent can read, so the read set is automatically the state
+as of the start of the tick. `commit()` then applies every intent.
+
+The cost is a discipline requirement on subclass authors, which is why the
+contract is stated in the base class docstring, enforced by tests, and repeated
+in every example.
+
+### The consequence
+
+Switching `activation` from `"sync"` to `"async"` is a one-word change that
+materially alters the emergent result: under synchronous activation, oscillation
+is preserved because every stage reacts simultaneously; under asynchronous
+activation, downstream information propagates upstream within the tick and the
+oscillation is damped. The framework treats this as a **model parameter**, not a
+performance knob. `tests/test_supply.py::test_async_activation_dampens_amplification`
+exists to fail loudly if that stops being true.
+
+---
+
+## 3. The kernel knows nothing about supply chains
+
+### The decision
+
+`scsim.core` contains no supply-chain vocabulary. Demand enters through a
+pluggable `demand_sink`; `Model.inject_demand` is a no-op when no sink is
+registered.
+
+### The reasoning
+
+The first draft had `Model.step()` call `entry.receive_order(...)`. That worked
+until a kernel-level test needed an agent without an inventory — at which point
+the kernel crashed with an `AttributeError` on a domain method it should never
+have known about.
+
+The fix was not to add a guard, but to remove the knowledge: the domain wires
+`model.demand_sink = nodes[0].receive_order` at build time. The kernel gained a
+seam, the test gained an identity, and the dependency arrow stopped pointing
+sideways.
+
+### The consequence
+
+`scsim.core` is reusable for non-supply problems. That is not a hypothetical:
+the same kernel drives queueing and diffusion models without modification.
+
+---
+
+## 4. Scenario as data
+
+### The decision
+
+A model definition is a JSON-serialisable document (`ScenarioSpec`), validated
+before anything is built.
+
+### The reasoning
+
+Three consumers need to express a model: a researcher writing a script, a
+reviewer checking a regression fixture, and a product user dragging boxes in a
+browser. If these three go through different code paths, they drift, and the
+drift is discovered only when results disagree.
+
+Routing all three through `ScenarioSpec.from_dict` means the editor cannot
+construct a model the library would reject, and a saved dashboard state is a
+legitimate reproducibility artefact.
+
+### The consequence
+
+Validation must return **structured** errors. A message like "invalid scenario"
+is useless to a UI. `SpecError.field_path` carries a path such as
+`stages[1].lead_time`, which is what lets an editor highlight a control instead
+of showing a toast.
+
+---
+
+## 5. Frames, not callbacks
+
+### The decision
+
+`Model.step()` returns a plain dict. There is no observer interface, no event
+bus, no listener registration.
+
+### The reasoning
+
+Callbacks invert control and make the simulation's output depend on who
+subscribed in what order. Returning a value keeps `step()` a function: same
+inputs, same output, no ambient state.
+
+Subscribers exist — but one layer up, in `SimRuntime`, where they are explicitly
+a **broadcast buffer with drop-oldest semantics**. A slow browser tab must not
+be able to stall the clock, and a dropped frame is harmless because the viewer
+only cares about the latest state.
+
+### The consequence
+
+The frame schema is a public contract. Changing it breaks clients, so it is
+versioned by convention and kept minimal: `week`, `demand`, `nodes`, `edges`.
+
+---
+
+## 6. Registry over inheritance
+
+### The decision
+
+Policies, forecasters, and stage kinds are addressed by **string key** through
+`scsim.registry`, not by subclassing a base class.
+
+### The reasoning
+
+Inheritance couples the extension to the library's release cycle: adding a
+constructor argument to a base class breaks every subclass in the field. A
+registry couples the extension only to a Protocol — a shape, not a hierarchy.
+
+It also solves the serialisation problem directly: a scenario document can name
+`"order_up_to"` without importing Python.
+
+### The consequence
+
+There is no single place to read "all policies"; that is what the catalog
+functions are for, and it is why the editor can build a parameter form without
+knowing any class names.
+
+---
+
+## 7. The reference domain is a specimen, not a product
+
+### The decision
+
+`scsim.domains.supply` ships a complete worked example — nodes, policies,
+schema, metrics — and is documented as something to **replace**, not extend.
+
+### The reasoning
+
+A framework without a worked example is unusable: nobody can tell whether their
+first model is wrong or the framework is. A framework whose example is its de
+facto API is also unusable: every adopter accumulates assumptions the library
+never promised.
+
+The resolution is to make the specimen complete and small, and to state the
+boundary in the README. Multi-sourcing, capacity constraints, and stochastic
+lead times are listed as *not* supported, with the extension point named —
+`Topology` already models a DAG; what is missing is an allocation policy on the
+node, and that is a domain decision, not an engine one.
+
+---
+
+## 8. What is deliberately absent
+
+| Absent | Why |
+|---|---|
+| Parallel execution | A single tick is microseconds; the bottleneck is always the viewer or the metrics, and determinism is worth more than cores. |
+| Persistence layer | Frames are dicts. Writing them is `json.dump`. A storage abstraction would be a second, weaker schema. |
+| Built-in charts | Plotting is a rendering concern. Shipping one correct 3D client as a separate application proved more useful than a mediocre built-in one. |
+| Auto-calibration | Fitting parameters to data is a research problem. Pretending to solve it with a `calibrate()` method would be dishonest. |
+
+---
+
+## 9. Known limitations
+
+1. **Chains, not general graphs, in the reference domain.** The kernel supports
+   DAGs; the reference node assumes a single upstream. Documented in
+   `docs/EXTENDING.md` with the exact interface to implement.
+2. **Deterministic lead times only.** Stochastic lead times would require a
+   per-order arrival schedule rather than a fixed-length ring buffer.
+3. **No resource contention.** Nodes never compete for shared capacity. Adding
+   it means introducing a shared object with its own `decide`/`commit` — a
+   design that is sketched but not implemented.
+4. **SSE, not WebSocket.** Sufficient for server-to-client frame push, which is
+   all the protocol needs; commands travel over ordinary POST.
+
+---
+
+## 10. Invariants the test suite protects
+
+If any of these regress, published results are wrong, not merely slower:
+
+- An order placed in tick *t* arrives in tick *t + lead_time*, exactly.
+- Under `sync`, every agent observes the pre-tick snapshot.
+- Under `async`, a downstream commit is visible to upstream in the same tick.
+- Backlog accumulates when stock is short and is served in arrival order.
+- Amplification is monotonically non-decreasing along the chain.
+- A scenario document survives a round trip through `to_dict`/`from_dict`.

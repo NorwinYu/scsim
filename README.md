@@ -1,0 +1,280 @@
+# scsim
+
+**Agent-based simulation framework for supply networks — with a declarative
+scenario format, a pluggable policy layer, and a frame protocol any client can
+visualize.**
+
+`scsim` is a library, not an application. It gives you a simulation kernel with
+well-defined semantics, a reference supply-chain domain, and a transport-agnostic
+way to observe a running model. What you build on top of it — a notebook study, a
+CI regression gate, a real-time 3D dashboard — is up to you.
+
+---
+
+## Why another ABM library
+
+Most agent frameworks are either too small to trust (a loop over a list) or too
+large to reason about (a modelling suite with a GUI). `scsim` takes a third
+position: a small kernel with **explicit, testable semantics**, plus a clean
+extension surface.
+
+Three properties are non-negotiable:
+
+| Property | What it means in practice |
+|---|---|
+| **Explicit activation semantics** | Synchronous and asynchronous activation are first-class, and switching between them changes results — because it is a modelling decision, not an implementation detail. |
+| **Zero runtime dependencies** | The core is standard library only. Simulations run in offline CI, in air-gapped environments, and on interpreters with no package index. |
+| **Observation is not an afterthought** | Every tick produces a frame. Metrics, persistence, and visualization all consume the same stream. |
+
+---
+
+## Install
+
+```bash
+pip install -e ".[dev]"
+```
+
+Python 3.10+. No runtime dependencies.
+
+---
+
+## Thirty-second tour
+
+```python
+from scsim.domains.supply import ScenarioSpec, build_model, amplification
+
+spec = ScenarioSpec.default()          # retailer -> wholesaler -> distributor -> factory -> supplier
+model = build_model(spec)
+model.demand_fn = lambda t: 8 if 8 <= t < 12 else 4    # demand doubles for four weeks
+model.run(20)
+
+for stage, factor in amplification(model).items():
+    print(f"{stage:<12} {factor:>5.2f}x")
+```
+
+```
+Retail        1.38x
+Wholesale     2.00x
+Distributor   3.00x
+Factory       4.25x
+Supplier      6.25x
+```
+
+End-customer demand doubled. Supplier orders rose **6.25×**. No stage behaved
+irrationally — every stage applied a locally sensible replenishment rule.
+
+That gap is the bullwhip effect, and reproducing it reliably is the fastest way
+to know the engine is wired correctly.
+
+---
+
+## Architecture
+
+```
+                        ┌──────────────────────────────────────┐
+                        │            your application          │
+                        │  (scenario files, dashboards, CI)    │
+                        └───────────────┬──────────────────────┘
+                                        │
+        ┌───────────────────────────────┼───────────────────────────────┐
+        │                               │                               │
+┌───────▼────────┐            ┌─────────▼─────────┐          ┌──────────▼─────────┐
+│ scsim.domains  │            │    scsim.viz      │          │     scsim.core     │
+│  .supply       │            │                   │          │                    │
+│                │            │  SimRuntime       │          │  Agent             │
+│  SupplyNode    │            │  SSE/HTTP host    │          │  AgentSet          │
+│  policies      │            │  frame protocol   │          │  Topology          │
+│  ScenarioSpec  │            │                   │          │  Model             │
+│  metrics       │            │                   │          │                    │
+└───────┬────────┘            └─────────┬─────────┘          └──────────┬─────────┘
+        │                               │                               │
+        └───────────────────────────────┴───────────────────────────────┘
+                                        │
+                             ┌──────────▼──────────┐
+                             │  scsim.registry     │
+                             │  extension points   │
+                             └─────────────────────┘
+```
+
+The dependency arrow only ever points **downward**. `scsim.core` imports nothing
+from the other layers — which is why you can use it for an epidemic model or a
+queueing network without dragging supply-chain concepts along.
+
+### Layer responsibilities
+
+| Layer | Responsibility | Depends on |
+|---|---|---|
+| `scsim.core` | Agents, activation, topology, clock, frame snapshots | — |
+| `scsim.registry` | String-keyed factories for policies, forecasters, stage kinds | — |
+| `scsim.viz` | Generic playback runtime + HTTP/SSE host | `core` |
+| `scsim.domains.supply` | Reference agents, policies, scenario schema, metrics | all of the above |
+
+---
+
+## Core concepts
+
+### Two-phase activation
+
+An agent never mutates shared state while deciding:
+
+```python
+class MyAgent(Agent):
+    def decide(self):                    # pure: reads state, writes self._intent
+        self._intent = {"delta": self.read_sensor()}
+
+    def commit(self):                    # the only place shared state changes
+        self.value += self._intent["delta"]
+```
+
+This is what makes the following two modes *actually different*:
+
+```python
+model = Model(activation="sync")    # everyone sees the same snapshot
+model = Model(activation="async")   # downstream commits first, upstream sees it this tick
+```
+
+Both are legitimate models. The framework refuses to pretend one is the default
+truth.
+
+### Topology
+
+`Topology` is a directed graph: `src` supplies `dst`, goods travel one way and
+orders the other. The reference domain uses a chain, but the kernel is
+graph-shaped — which is why branching networks are a policy problem, not an
+engine limitation. See [docs/EXTENDING.md](docs/EXTENDING.md).
+
+### Frames
+
+`Model.step()` returns a JSON-serialisable dict:
+
+```json
+{
+  "week": 9,
+  "demand": 8,
+  "nodes": [{"id": "Retail", "inventory": 12.0, "backlog": 0.0, "order_out": 8}],
+  "edges": [{"src": "Wholesale", "dst": "Retail", "flow": 8.0}]
+}
+```
+
+Any client — a browser, a notebook, a test assertion — consumes the same
+structure. The visualizer is just one such client.
+
+---
+
+## Configuration, not code
+
+A scenario is data. The same document drives a script, a checked-in regression
+fixture, and a browser editor:
+
+```json
+{
+  "name": "Five-stage bullwhip",
+  "activation": "sync",
+  "tick_seconds": 0.85,
+  "demand": {"base": 4, "peak": 8, "shock_length": 4, "noise": 0},
+  "stages": [
+    {"id": "Retail", "kind": "retailer", "lead_time": 2, "init_inventory": 20,
+     "policy": {"name": "order_up_to", "params": {"safety_stock": 4.0}},
+     "forecaster": {"name": "moving_average", "params": {"window": 4}}}
+  ]
+}
+```
+
+Validation is structural and returns a **field path**, so an editor can
+highlight the offending control instead of showing a generic error:
+
+```python
+from scsim.domains.supply import ScenarioSpec, SpecError
+
+try:
+    ScenarioSpec.from_dict(document)
+except SpecError as exc:
+    print(exc.field_path, "->", exc)     # stages[1].lead_time -> lead_time must be between 1 and 8
+```
+
+---
+
+## Visualization
+
+`scsim.viz` ships a dependency-free HTTP + Server-Sent-Events host. It serves a
+static client from a directory **you** provide, so the client lives with your
+application rather than inside the library.
+
+```python
+from scsim.domains.supply import ScenarioRuntime
+from scsim.viz import serve
+
+runtime = ScenarioRuntime()
+server = serve(runtime, "path/to/your/client", port=8765)
+server.serve_forever()
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/meta` | Scenario document, policy catalog, limits |
+| `GET /api/frame` | Latest frame (for polling clients) |
+| `GET /api/stream` | SSE stream of frames |
+| `POST /api/control` | `play` / `pause` / `step` / `reset` / `shock` / `speed` |
+| `POST /api/scenario` | Validate and hot-swap a scenario document |
+
+A complete reference client (3D scene + editor) ships as a separate project:
+[`bullwhip-demo`](../bullwhip-demo). It is intentionally not part of this
+repository.
+
+---
+
+## Extending
+
+Every extension point is a registry key, so a plugin becomes available to the
+scenario format and to any editor the moment it registers:
+
+```python
+from scsim.registry import register_policy
+
+class MyPolicy:
+    def order(self, *, forecast, position, lead_time):
+        return max(0, round(forecast * (lead_time + 1) - position))
+
+register_policy("my_policy", MyPolicy, defaults={"aggression": 1.2})
+```
+
+Now `{"name": "my_policy"}` is valid inside any scenario document.
+
+See [docs/EXTENDING.md](docs/EXTENDING.md) for building a domain package, and
+[docs/DESIGN.md](docs/DESIGN.md) for the reasoning behind the kernel's shape.
+
+---
+
+## Testing
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The suite covers the properties that would silently invalidate every downstream
+result if broken: lead-time accounting, activation semantics, backlog
+accumulation, and monotonic amplification.
+
+---
+
+## Scope and honesty
+
+This framework is deliberately narrow.
+
+- **Supported:** linear supply chains, heterogeneous per-stage policies, lead
+  times, demand shocks, synchronous and asynchronous activation.
+- **Not supported out of the box:** multi-sourcing with allocation rules,
+  capacity constraints, stochastic lead times, price and contract mechanics.
+- **Never a goal:** being a general-purpose OR solver or a replacement for a
+  commercial digital-twin platform.
+
+The reference domain exists to be read and then replaced. Production users
+should write a domain package for their own problem rather than stretch this one.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for third-party
+attributions.
