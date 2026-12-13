@@ -256,6 +256,28 @@ report of *this* scenario".
 CSV is tidy (one row per week per stage) rather than wide, because wide format
 requires deciding what a column means and that decision belongs to the consumer.
 
+## 7e. A ring buffer cannot hold a random lead time
+
+The original in-transit queue was a `deque` of length `lead_time`: place an
+order, append; tick, popleft. It is compact and it encodes the timing in the data
+structure itself.
+
+It also makes stochastic lead times impossible. A ring buffer's length *is* the
+delay, so "arrives in 2 to 4 ticks" has nowhere to live. The fix was to stop
+encoding time in the container: receipts are now `(due_tick, quantity)` entries
+in a list, and the tick filters them by date.
+
+The cost is that the node needs a clock. Under `Model.step` that is `model.t`;
+a manually driven node must advance it, which is why two tests now do so
+explicitly. That trade is acceptable: an implicit clock hidden inside a
+container is exactly the kind of thing that makes a simulation's timing
+impossible to reason about.
+
+Yield is applied at the same point, on the receiving side of the order, because
+that is where "what actually showed up" is decided. Truncating to `[0, 1]` is not
+cosmetic — an untruncated normal draw occasionally delivers negative goods, and
+the resulting inventory is worse than wrong, it is meaningless.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |

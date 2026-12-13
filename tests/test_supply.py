@@ -53,15 +53,19 @@ def test_order_arrives_exactly_after_lead_time() -> None:
     node = SupplyNode(model, "N", lead_time=2, init_inventory=0, policy=OrderUpTo(safety_stock=0))
     model.register(node)
 
+    # Receipts are dated against the model clock, so a manually driven node
+    # must advance it explicitly — exactly what Model.step does.
     node.receive_order(10)          # tick 0: demand 10, no stock -> order 10
     node.decide()
     node.commit()
     assert node.order_out == 10
+    model.t += 1
 
     # tick 1: the order must still be in transit
     node.decide()
     node.commit()
     assert node.arrived == 0
+    model.t += 1
 
     # tick 2: it lands
     node.decide()

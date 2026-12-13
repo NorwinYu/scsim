@@ -184,6 +184,11 @@ def variant(spec: ScenarioSpec, name: str) -> ScenarioSpec:
             if stage.policy.name == "order_up_to":
                 base = float(stage.policy.params.get("safety_stock", 4.0))
                 stage.policy.params["safety_stock"] = base * 2
+    elif name == "reliable":
+        for stage in clone.stages:
+            stage.lead_jitter = 0
+            stage.yield_mean = 1.0
+            stage.yield_sd = 0.0
     elif name == "long_lead":
         for stage in clone.stages:
             stage.lead_time = min(8, stage.lead_time + 2)
@@ -197,6 +202,7 @@ def variant(spec: ScenarioSpec, name: str) -> ScenarioSpec:
 #: bottleneck is the first thing anyone tests.
 VARIANT_LABELS: dict[str, str] = {
     "no_capacity": "No capacity limits",
+    "reliable": "Perfect supply (no jitter, no yield loss)",
     "async": "Async activation",
     "long_lead": "+2 weeks lead time",
     "double_safety": "2× safety stock",

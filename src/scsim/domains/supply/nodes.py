@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections import deque
 from enum import Enum
-from itertools import islice
 from typing import Any, Sequence
 
 from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy
@@ -75,8 +74,11 @@ class SupplyNode(Agent):
         "fulfilment",
         "inventory",
         "capacity",
+        "lead_jitter",
+        "yield_mean",
+        "yield_sd",
         "backlog",           # per-customer dict, mirrors ``backlog_total``
-        "pipeline",
+        "transit",
         "inbox",             # per-customer dict, orders received this tick
         "history",
         "order_out",
@@ -99,6 +101,9 @@ class SupplyNode(Agent):
         allocation: AllocationPolicy | None = None,
         fulfilment: FulfilmentPolicy | None = None,
         capacity: float | None = None,
+        lead_jitter: int = 0,
+        yield_mean: float = 1.0,
+        yield_sd: float = 0.0,
     ) -> None:
         super().__init__(model, aid)
         self.kind = kind
@@ -110,8 +115,14 @@ class SupplyNode(Agent):
 
         self.inventory: float = float(init_inventory)
         self.capacity: float | None = None if capacity is None else float(capacity)
+        self.lead_jitter = max(0, int(lead_jitter))
+        self.yield_mean = max(0.0, min(1.0, float(yield_mean)))
+        self.yield_sd = max(0.0, float(yield_sd))
         self.backlog: dict[str, float] = {}
-        self.pipeline: deque[float] = deque([0.0] * self.lead_time)
+        #: Pending receipts as ``(due_tick, quantity)``.  A fixed-length ring
+        #: buffer cannot express a stochastic lead time, so arrivals are dated
+        #: instead of counted.
+        self.transit: list[tuple[int, float]] = []
         self.inbox: dict[str, float] = {}
         self.history: list[float] = []
 
@@ -144,7 +155,8 @@ class SupplyNode(Agent):
 
     # -- two-phase lifecycle ------------------------------------------------ #
     def decide(self) -> None:
-        arrived = self.pipeline[0] if self.pipeline else 0.0
+        now = self.model.t
+        arrived = sum(quantity for due, quantity in self.transit if due <= now)
         available = self.inventory + arrived
 
         # Demand this tick = outstanding backlog + what arrived in the inbox.
@@ -167,7 +179,7 @@ class SupplyNode(Agent):
         }
 
         new_inventory = available - sum(shipped.values())
-        in_transit = sum(islice(self.pipeline, 1, None)) if len(self.pipeline) > 1 else 0.0
+        in_transit = sum(quantity for due, quantity in self.transit if due > now)
         position = new_inventory + in_transit - sum(new_backlog.values())
 
         forecast = self.forecaster.predict(self.history)
@@ -208,9 +220,21 @@ class SupplyNode(Agent):
         self.order_out = int(intent["order"])
         self.history.append(intent["demand"])
 
-        if self.pipeline:
-            self.pipeline.popleft()
-        self.pipeline.append(float(intent["order"]))
+        # Drop the receipts that landed this tick, then schedule this order.
+        now = self.model.t
+        self.transit = [(due, qty) for due, qty in self.transit if due > now]
+
+        if intent["order"] > 0:
+            jitter = self.model.rng.randint(0, self.lead_jitter) if self.lead_jitter else 0
+            delivered = float(intent["order"])
+            if self.yield_sd > 0:
+                # Truncated normal: a supplier can under- or over-deliver a
+                # little, but can neither deliver nothing nor conjure stock.
+                sample = self.model.rng.gauss(self.yield_mean, self.yield_sd)
+                delivered *= max(0.0, min(1.0, sample))
+            elif self.yield_mean < 1.0:
+                delivered *= self.yield_mean
+            self.transit.append((now + self.lead_time + jitter, delivered))
 
         # Consume only what this tick's decision used.  Clearing the dict here
         # would erase orders that a downstream stage pushed moments earlier in
@@ -245,9 +269,11 @@ class SupplyNode(Agent):
             "order_out": self.order_out,
             "ship_out": self.ship_out,
             "arrived": self.arrived,
-            "in_transit": round(sum(self.pipeline), 2),
+            "in_transit": round(sum(quantity for _, quantity in self.transit), 2),
             "demand_in": round(self.history[-1], 2) if self.history else 0.0,
             "lead_time": self.lead_time,
+            "lead_jitter": self.lead_jitter,
+            "yield_mean": round(self.yield_mean, 3),
             "capacity": self.capacity,
             "utilization": (
                 None

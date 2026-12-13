@@ -65,6 +65,7 @@ def test_inventory_and_backlog_rise_together_at_a_bottleneck() -> None:
         node.receive_order(5)
         node.decide()
         node.commit()
+        model.t += 1
 
     assert node.inventory > 0
     assert node.backlog_total > 0

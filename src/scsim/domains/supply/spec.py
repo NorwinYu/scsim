@@ -82,6 +82,9 @@ class StageSpec:
         default_factory=lambda: PolicySpec("moving_average", {"window": 4})
     )
     capacity: int | None = None
+    lead_jitter: int = 0
+    yield_mean: float = 1.0
+    yield_sd: float = 0.0
     allocation: PolicySpec = field(default_factory=lambda: PolicySpec("even"))
     fulfilment: PolicySpec = field(default_factory=lambda: PolicySpec("fair_share"))
 
@@ -113,6 +116,24 @@ class StageSpec:
         if init_inventory < 0:
             raise SpecError("init_inventory must be >= 0", field_path=f"{path}.init_inventory")
 
+        lead_jitter = int(data.get("lead_jitter", 0))
+        if not 0 <= lead_jitter <= 4:
+            raise SpecError(
+                "lead_jitter must be between 0 and 4", field_path=f"{path}.lead_jitter"
+            )
+
+        yield_mean = float(data.get("yield_mean", 1.0))
+        if not 0.0 <= yield_mean <= 1.0:
+            raise SpecError(
+                "yield_mean must be between 0 and 1", field_path=f"{path}.yield_mean"
+            )
+
+        yield_sd = float(data.get("yield_sd", 0.0))
+        if not 0.0 <= yield_sd <= 0.5:
+            raise SpecError(
+                "yield_sd must be between 0 and 0.5", field_path=f"{path}.yield_sd"
+            )
+
         raw_capacity = data.get("capacity")
         capacity: int | None = None
         if raw_capacity is not None:
@@ -126,6 +147,9 @@ class StageSpec:
             lead_time=lead_time,
             init_inventory=init_inventory,
             capacity=capacity,
+            lead_jitter=lead_jitter,
+            yield_mean=yield_mean,
+            yield_sd=yield_sd,
             policy=PolicySpec.from_dict(
                 data.get("policy") or DEFAULT_POLICY, path=f"{path}.policy"
             ),
@@ -148,6 +172,9 @@ class StageSpec:
             "lead_time": self.lead_time,
             "init_inventory": self.init_inventory,
             "capacity": self.capacity,
+            "lead_jitter": self.lead_jitter,
+            "yield_mean": self.yield_mean,
+            "yield_sd": self.yield_sd,
             "policy": self.policy.to_dict(),
             "forecaster": self.forecaster.to_dict(),
             "allocation": self.allocation.to_dict(),
@@ -420,6 +447,9 @@ def build_model(spec: ScenarioSpec) -> Model:
             lead_time=stage.lead_time,
             init_inventory=stage.init_inventory,
             capacity=stage.capacity,
+            lead_jitter=stage.lead_jitter,
+            yield_mean=stage.yield_mean,
+            yield_sd=stage.yield_sd,
             policy=make_policy(stage.policy.name, stage.policy.params),
             forecaster=make_forecaster(stage.forecaster.name, stage.forecaster.params),
             allocation=make_allocation(stage.allocation.name, stage.allocation.params),

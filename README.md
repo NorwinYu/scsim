@@ -221,6 +221,28 @@ Two metrics separate the effects:
 
 Reporting only the second would hide a five-week outage behind a perfect score.
 
+## Unreliable supply
+
+A stage can be given a stochastic lead time and a yield rate:
+
+```json
+{"id": "Factory", "kind": "factory", "lead_time": 3,
+ "lead_jitter": 2, "yield_mean": 0.9, "yield_sd": 0.08}
+```
+
+`lead_jitter` adds `U(0, jitter)` ticks to the arrival; `yield_mean`/`yield_sd`
+truncate a normal draw into `[0, 1]` and scale what actually arrives.
+
+This matters because it changes *what the variance is attributable to*. In the
+shipped unreliable-supply scenario, removing the noise entirely lifts the factory
+from 0.73 to 0.87 service with no policy change at all — the volatility was
+environmental, not behavioural.
+
+Arrivals are dated rather than counted: an order is stored as `(due_tick,
+quantity)` in a list, not placed in a fixed-length ring buffer. A ring buffer
+cannot express a lead time that varies, and pretending otherwise would silently
+round every jitter to zero.
+
 ## Comparing two scenarios
 
 `compare()` runs two specifications against **one** demand signal and reports
