@@ -147,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._report()
             elif action == "sweep":
                 self._sweep()
+            elif action == "replicate":
+                self._replicate()
             else:
                 self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
         elif route == "/favicon.ico":
@@ -234,6 +236,39 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"ok": True, "state": runtime.state()})
+
+    def _replicate(self) -> None:
+        """Run the scenario across seeds, optionally against a variant.
+
+        With a variant the comparison is paired: both arms draw from the same
+        random stream per seed, so the reported interval is the interval of the
+        *difference*, not of two independent means.
+        """
+        from urllib.parse import parse_qs
+
+        from ..domains.supply import compare_paired, replicate, variant
+
+        query = parse_qs(urlparse(self.path).query)
+        seeds = int(max(2, min(60, float(query.get("seeds", [12])[0]))))
+        ticks = int(max(1, min(200, float(query.get("ticks", [30])[0]))))
+        variant_name = query.get("variant", [None])[0]
+
+        spec = self.runtime.spec
+        if variant_name:
+            try:
+                other = variant(spec, variant_name)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            result = compare_paired(spec, other, seeds=seeds, ticks=ticks)
+            payload = result.as_dict()
+            payload["mode"] = "paired"
+        else:
+            result = replicate(spec, seeds=seeds, ticks=ticks)
+            payload = result.as_dict()
+            payload["mode"] = "replication"
+
+        self._send_json(payload)
 
     def _sweep(self) -> None:
         """Evaluate one knob over a grid and return the cost curve."""

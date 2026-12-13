@@ -24,6 +24,15 @@ from .metrics import (
 )
 from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
 from .compare import VARIANT_LABELS, Comparison, TierDelta, compare, variant
+from .replicate import (
+    Interval,
+    PairedComparison,
+    Replication,
+    compare_paired,
+    critical_t,
+    interval,
+    replicate,
+)
 from .report import Report, build_report
 from .sweep import CostModel, SweepPoint, SweepResult, linspace, sweep
 from .runtime import ScenarioRuntime
@@ -111,4 +120,11 @@ __all__ = [
     "SweepResult",
     "SweepPoint",
     "CostModel",
+    "replicate",
+    "compare_paired",
+    "interval",
+    "critical_t",
+    "Replication",
+    "PairedComparison",
+    "Interval",
 ]

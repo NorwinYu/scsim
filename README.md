@@ -269,6 +269,37 @@ quantity)` in a list, not placed in a fixed-length ring buffer. A ring buffer
 cannot express a lead time that varies, and pretending otherwise would silently
 round every jitter to zero.
 
+## Replication and confidence intervals
+
+Once lead times jitter or yield varies, a single run is a **sample**, not a
+result. Two comparisons that look decisive can differ by nothing but the seed.
+
+```python
+from scsim.domains.supply import replicate, compare_paired, variant
+
+result = replicate(spec, seeds=12, ticks=30)
+for stage in result.stages:
+    print(stage.aid, stage.service.mean, stage.service.lo, stage.service.hi)
+```
+
+`compare_paired` goes further: it gives both arms the **same seed**, so the
+seed-to-seed variance cancels and the reported interval is the interval of the
+*difference*.
+
+```
+Wholesale  +0.014  [+0.003, +0.025]  ✓
+Factory    +0.092  [+0.073, +0.110]  ✓
+Retail     +0.000  [+0.000, +0.000]  –
+```
+
+A `✓` means the 95% interval excludes zero. Anything else means the comparison
+has not shown anything — including the case where the variant was a no-op and
+the honest answer is "no difference", which the framework reports rather than
+manufacturing a number.
+
+The interval is a Student t-interval; the critical values live in a small table
+so the framework keeps its zero-dependency promise.
+
 ## Comparing two scenarios
 
 `compare()` runs two specifications against **one** demand signal and reports

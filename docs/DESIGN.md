@@ -323,6 +323,29 @@ Two lessons, in order of importance:
    invisible until the first was fixed, and both were hidden by the same
    convenience: a node that fed itself.
 
+## 7h. Pairing is what makes a stochastic comparison mean anything
+
+Once the model had noise, `compare()` became a lie by omission: it ran each arm
+once, at the same seed, and printed a difference. With deterministic lead times
+that difference was causal. With jitter it is a single draw from a distribution,
+and a 0.05 gap between arms can be pure luck.
+
+The fix has two parts, and the second is the one that matters.
+
+**Replication** puts an interval around each mean. Necessary, but on its own it
+still compares two independent samples, so the interval of the difference
+includes both arms' noise.
+
+**Pairing** gives both arms the same seed. The arms then see the same random
+stream, and the per-seed difference is attributable to the model change alone.
+This is why `compare_paired` reports a zero standard deviation when the two
+specifications are identical — a property worth asserting in a test, because it
+is the property that makes every other number trustworthy.
+
+The display consequence is deliberate: an interval that straddles zero prints as
+`–`, not as a small positive number. A framework that cannot say "no effect was
+demonstrated" will say "small positive effect" forever.
+
 ## 8. What is deliberately absent
 
 | Absent | Why |
