@@ -51,7 +51,7 @@ class DemandSchedule:
     exactly.
     """
 
-    __slots__ = ("base", "peak", "shock_length", "auto_shock_week", "noise", "_shock_until")
+    __slots__ = ("_shock_until", "auto_shock_week", "base", "noise", "peak", "shock_length")
 
     def __init__(self, demand: DemandSpec) -> None:
         self.base = int(demand.base)

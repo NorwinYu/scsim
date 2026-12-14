@@ -122,7 +122,7 @@ def test_demand_knob_moves_the_signal_it_sweeps() -> None:
     spec = _spec()
     result = sweep(spec, "demand.base", [4, 8, 12], ticks=20)
     backlogs = [point.backlog_mean for point in result.points]
-    assert len(set(round(value, 3) for value in backlogs)) > 1
+    assert len({round(value, 3) for value in backlogs}) > 1
 
 
 def test_sweep_matches_a_manual_replay() -> None:

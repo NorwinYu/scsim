@@ -19,8 +19,9 @@ than leaving it to whoever remembers.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .metrics import summary
 from .spec import ScenarioSpec, build_model
@@ -187,7 +188,7 @@ def replicate(
             collected[aid]["fill"].append(row["fill_rate"])
             coefficient = row["bullwhip"]
             collected[aid]["bullwhip"].append(
-                0.0 if coefficient is None or coefficient != coefficient else coefficient
+                0.0 if coefficient is None or math.isnan(coefficient) else coefficient
             )
             collected[aid]["backlog"].append(row["backlog_mean"])
 

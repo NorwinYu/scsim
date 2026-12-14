@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from scsim.core import Model, Topology
+from scsim.core import Topology
 from scsim.domains.supply import (
     Even,
     FairShare,
@@ -15,8 +15,6 @@ from scsim.domains.supply import (
     Weighted,
     build_model,
 )
-from scsim.domains.supply.nodes import SupplyNode
-from scsim.domains.supply.policies import OrderUpTo
 
 
 # --------------------------------------------------------------------------- #

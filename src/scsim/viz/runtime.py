@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import queue
 import threading
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from ..core import Model
 
@@ -104,13 +105,13 @@ class SimRuntime:
             }
 
     # -- subscription ------------------------------------------------------- #
-    def subscribe(self) -> "queue.Queue[dict[str, Any]]":
+    def subscribe(self) -> queue.Queue[dict[str, Any]]:
         channel: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=SUBSCRIBER_BUFFER)
         with self._lock:
             self._subscribers.append(channel)
         return channel
 
-    def unsubscribe(self, channel: "queue.Queue[dict[str, Any]]") -> None:
+    def unsubscribe(self, channel: queue.Queue[dict[str, Any]]) -> None:
         with self._lock:
             if channel in self._subscribers:
                 self._subscribers.remove(channel)

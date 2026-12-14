@@ -19,9 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...core import Model
-from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy, Priority, Sequential, Weighted
-from .nodes import NodeKind, SupplyNode, link, wire
-from ...registry import make_allocation, make_fulfilment, make_forecaster, make_policy
+from ...registry import make_allocation, make_forecaster, make_fulfilment, make_policy
+from .nodes import NodeKind, SupplyNode, link
 
 _ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,15}$")
 
@@ -57,7 +56,7 @@ class PolicySpec:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: Any, *, path: str) -> "PolicySpec":
+    def from_dict(cls, data: Any, *, path: str) -> PolicySpec:
         if not isinstance(data, dict):
             raise SpecError("expected an object", field_path=path)
         name = data.get("name")
@@ -94,7 +93,7 @@ class StageSpec:
     fulfilment: PolicySpec = field(default_factory=lambda: PolicySpec("fair_share"))
 
     @classmethod
-    def from_dict(cls, data: Any, *, path: str) -> "StageSpec":
+    def from_dict(cls, data: Any, *, path: str) -> StageSpec:
         if not isinstance(data, dict):
             raise SpecError("expected an object", field_path=path)
 
@@ -195,7 +194,7 @@ class EdgeSpec:
     target: str          # downstream: the stage that receives
 
     @classmethod
-    def from_dict(cls, data: Any, *, path: str) -> "EdgeSpec":
+    def from_dict(cls, data: Any, *, path: str) -> EdgeSpec:
         if not isinstance(data, dict):
             raise SpecError("expected an object", field_path=path)
         source = str(data.get("from", "")).strip()
@@ -225,7 +224,7 @@ class DisruptionSpec:
     factor: float = 0.0
 
     @classmethod
-    def from_dict(cls, data: Any, *, path: str, known: set[str]) -> "DisruptionSpec":
+    def from_dict(cls, data: Any, *, path: str, known: set[str]) -> DisruptionSpec:
         if not isinstance(data, dict):
             raise SpecError("expected an object", field_path=path)
 
@@ -272,7 +271,7 @@ class DemandSpec:
     auto_shock_week: int = 0
 
     @classmethod
-    def from_dict(cls, data: Any, *, path: str) -> "DemandSpec":
+    def from_dict(cls, data: Any, *, path: str) -> DemandSpec:
         data = data or {}
         if not isinstance(data, dict):
             raise SpecError("expected an object", field_path=path)
@@ -334,7 +333,7 @@ class ScenarioSpec:
 
     # -- serialisation ------------------------------------------------------ #
     @classmethod
-    def from_dict(cls, data: Any) -> "ScenarioSpec":
+    def from_dict(cls, data: Any) -> ScenarioSpec:
         if not isinstance(data, dict):
             raise SpecError("scenario must be an object", field_path="")
         raw_stages = data.get("stages")
@@ -425,7 +424,7 @@ class ScenarioSpec:
         }
 
     @classmethod
-    def default(cls) -> "ScenarioSpec":
+    def default(cls) -> ScenarioSpec:
         """Five-stage reference chain: retailer to supplier, equal lead times."""
         chain = [
             ("Retail", NodeKind.RETAILER),
@@ -457,7 +456,7 @@ class ScenarioSpec:
         ]
 
     # -- convenience -------------------------------------------------------- #
-    def with_stage(self, stage: StageSpec, index: int | None = None) -> "ScenarioSpec":
+    def with_stage(self, stage: StageSpec, index: int | None = None) -> ScenarioSpec:
         stages = list(self.stages)
         if index is None or index >= len(stages):
             stages.append(stage)
@@ -472,7 +471,7 @@ class ScenarioSpec:
             name=self.name,
         )
 
-    def without_stage(self, index: int) -> "ScenarioSpec":
+    def without_stage(self, index: int) -> ScenarioSpec:
         stages = [s for i, s in enumerate(self.stages) if i != index]
         return ScenarioSpec(
             stages=stages,
@@ -483,7 +482,7 @@ class ScenarioSpec:
             name=self.name,
         )
 
-    def moved_stage(self, source: int, target: int) -> "ScenarioSpec":
+    def moved_stage(self, source: int, target: int) -> ScenarioSpec:
         """Move a stage within the chain — the drag-to-reorder operation."""
         stages = list(self.stages)
         if 0 <= source < len(stages):
@@ -566,7 +565,7 @@ def default_spec() -> ScenarioSpec:
     return ScenarioSpec.default()
 
 
-def _validate_acyclic(stages: list["StageSpec"], edges: list["EdgeSpec"]) -> None:
+def _validate_acyclic(stages: list[StageSpec], edges: list[EdgeSpec]) -> None:
     """Raise ``ValueError`` if the edge set contains a cycle.
 
     A cyclic supply network has no valid activation order, so this is a hard

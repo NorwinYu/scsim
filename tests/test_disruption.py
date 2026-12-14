@@ -7,8 +7,6 @@ waits, and how long the chain takes to settle afterwards. These tests pin both.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from scsim.core import Model

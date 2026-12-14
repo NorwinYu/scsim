@@ -50,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     # -- plumbing ----------------------------------------------------------- #
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         if getattr(self.server, "verbose", False):
             super().log_message(format, *args)
 
@@ -102,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError as exc:
             raise ValueError("invalid JSON body") from exc
         if not isinstance(payload, dict):
-            raise ValueError("body must be a JSON object")
+            raise TypeError("body must be a JSON object")
         return payload
 
     # -- routing ------------------------------------------------------------ #
@@ -114,14 +114,13 @@ class Handler(BaseHTTPRequestHandler):
 
         parts = route[len("/api/") :].split("/")
         runtimes: dict[str, SimRuntime] = getattr(self.server, "runtimes", {})
-        default: str = getattr(self.server, "default_name", "")
 
         if len(parts) >= 2 and parts[0] in runtimes:
             return runtimes[parts[0]], parts[1]
         return getattr(self.server, "runtime", None), parts[0]
 
     # -- routes ------------------------------------------------------------- #
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         route = urlparse(self.path).path
         if route in ("/", "/index.html"):
             self._send_file(self.static_dir / "index.html")
@@ -158,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         resolved = self._resolve()
         if resolved is None:
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
@@ -195,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
     def _control(self) -> None:
         try:
             command = self._read_json()
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
 
@@ -261,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                 ticks=ticks,
                 variant_name=query.get("variant", [None])[0],
             )
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
         self._send_json(payload)
@@ -291,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
                 stockout_per_unit=number("penalty", 15.0),
                 capacity_per_unit=number("capacity_cost", 2.0),
             )
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
         self._send_json(payload)
@@ -314,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 variant_name=query.get("variant", [None])[0],
                 sweep_parameter=query.get("sweep", [None])[0],
             )
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
         self._send_json(payload)
@@ -330,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
 
@@ -338,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
         ticks = max(1, min(400, int(body.get("ticks", 30))))
         try:
             payload = compare_payload(self.runtime.spec, variant_name=name, ticks=ticks)
-        except ValueError as exc:
+        except (TypeError, KeyError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
         self._send_json(payload)
@@ -390,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
         payload["speed"] = frame.get("speed")
         payload["activation"] = frame.get("activation")
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+        self.wfile.write(f"data: {data}\n\n".encode())
         self.wfile.flush()
 
 

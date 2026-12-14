@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-from scsim.domains.supply import ScenarioSpec, SpecError, build_model, summary
 from scsim.core import Model
+from scsim.domains.supply import ScenarioSpec, SpecError, build_model, summary
 from scsim.domains.supply.nodes import SupplyNode
-from scsim.domains.supply.policies import Constant, OrderUpTo
+from scsim.domains.supply.policies import Constant
 
 
 def _node(capacity, *, inventory=100, lead_time=1) -> tuple[Model, SupplyNode]:
@@ -30,7 +30,7 @@ def _node(capacity, *, inventory=100, lead_time=1) -> tuple[Model, SupplyNode]:
 
 
 def test_capacity_limits_shipments() -> None:
-    model, node = _node(3)
+    _, node = _node(3)
     node.receive_order(10)
     node.decide()
     node.commit()
@@ -39,7 +39,7 @@ def test_capacity_limits_shipments() -> None:
 
 
 def test_unconstrained_node_ships_everything_it_has() -> None:
-    model, node = _node(None)
+    _, node = _node(None)
     node.receive_order(10)
     node.decide()
     node.commit()
@@ -48,7 +48,7 @@ def test_unconstrained_node_ships_everything_it_has() -> None:
 
 
 def test_zero_capacity_ships_nothing() -> None:
-    model, node = _node(0)
+    _, node = _node(0)
     node.receive_order(5)
     node.decide()
     node.commit()

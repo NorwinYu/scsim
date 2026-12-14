@@ -15,17 +15,9 @@ from __future__ import annotations
 from typing import Any
 
 from ...core import Model
-from .compare import VARIANT_LABELS
+from ...viz.runtime import SimRuntime
 from .demand import DemandSchedule
 from .events import frame_events
-from ...registry import (
-    allocation_catalog,
-    forecaster_catalog,
-    fulfilment_catalog,
-    kind_catalog,
-    policy_catalog,
-)
-from ...viz.runtime import SimRuntime
 from .spec import ScenarioSpec, SpecError, build_model
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from scsim.core import Model
-from scsim.domains.supply import ScenarioSpec, SpecError, build_model
+from scsim.domains.supply import ScenarioSpec, SpecError
 from scsim.domains.supply.nodes import SupplyNode
 from scsim.domains.supply.policies import Constant
 

@@ -13,8 +13,9 @@ the curve is the result, not a recommendation.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .spec import ScenarioSpec, build_model
 

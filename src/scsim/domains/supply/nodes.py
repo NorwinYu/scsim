@@ -12,12 +12,13 @@ owns state and the arithmetic that cannot be policy-dependent.
 
 from __future__ import annotations
 
-from collections import deque
+import itertools
+from collections.abc import Sequence
 from enum import Enum
-from typing import Any, NamedTuple, Sequence
+from typing import Any, NamedTuple
 
-from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy
 from ...core import Agent, Model
+from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy
 from .policies import Forecaster, MovingAverage, OrderPolicy, OrderUpTo
 
 #: Key used for exogenous end-customer demand (as opposed to a named downstream).
@@ -83,31 +84,31 @@ class SupplyNode(Agent):
     """
 
     __slots__ = (
-        "kind",
-        "lead_time",
-        "policy",
-        "forecaster",
         "allocation",
-        "fulfilment",
-        "inventory",
-        "on_order",
+        "arrived",
+        "arrived_from",     # per-source dict, what landed this tick
+        "backlog",           # per-customer dict, mirrors ``backlog_total``
         "capacity",
+        "downstreams",
+        "forecaster",
+        "fulfilment",
+        "history",
+        "inbox",             # per-customer dict, orders received this tick
+        "inventory",
+        "kind",
         "lead_jitter",
+        "lead_time",
+        "on_order",
+        "order_out",
+        "orders_in",        # per-customer dict, orders this tick's decision consumed
+        "outages",
+        "policy",
+        "ship_out",
+        "shipped_to",       # per-customer dict, what this tick actually dispatched
+        "transit",
+        "upstreams",
         "yield_mean",
         "yield_sd",
-        "outages",
-        "backlog",           # per-customer dict, mirrors ``backlog_total``
-        "transit",
-        "shipped_to",       # per-customer dict, what this tick actually dispatched
-        "orders_in",        # per-customer dict, orders this tick's decision consumed
-        "arrived_from",     # per-source dict, what landed this tick
-        "inbox",             # per-customer dict, orders received this tick
-        "history",
-        "order_out",
-        "ship_out",
-        "arrived",
-        "upstreams",
-        "downstreams",
     )
 
     def __init__(
@@ -168,11 +169,11 @@ class SupplyNode(Agent):
 
     # -- legacy singular accessors ------------------------------------------ #
     @property
-    def upstream(self) -> "SupplyNode | None":
+    def upstream(self) -> SupplyNode | None:
         return self.upstreams[0] if self.upstreams else None
 
     @property
-    def downstream(self) -> "SupplyNode | None":
+    def downstream(self) -> SupplyNode | None:
         return self.downstreams[0] if self.downstreams else None
 
     @property
@@ -415,7 +416,7 @@ class SupplyNode(Agent):
 
 def wire(nodes: Sequence[SupplyNode]) -> None:
     """Link a sequence ordered downstream -> upstream into a chain."""
-    for downstream, upstream in zip(nodes, nodes[1:]):
+    for downstream, upstream in itertools.pairwise(nodes):
         downstream.upstreams.append(upstream)
         upstream.downstreams.append(downstream)
 

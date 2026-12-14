@@ -21,14 +21,14 @@ from ..domains.supply import (
     CostModel,
     ScenarioSpec,
     build_report,
-    compare as run_compare,
     compare_paired,
     default_grid,
     linspace,
-    replicate as run_replicate,
-    sweep as run_sweep,
     variant,
 )
+from ..domains.supply import compare as run_compare
+from ..domains.supply import replicate as run_replicate
+from ..domains.supply import sweep as run_sweep
 
 
 def meta_payload(spec: ScenarioSpec, *, state: dict[str, Any] | None = None) -> dict[str, Any]:

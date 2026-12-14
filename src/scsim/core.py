@@ -33,8 +33,9 @@ from __future__ import annotations
 
 import random
 from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Sequence, overload
+from typing import Any, overload
 
 
 # --------------------------------------------------------------------------- #
@@ -54,9 +55,9 @@ class Agent:
       the *next* tick).
     """
 
-    __slots__ = ("model", "aid", "_intent", "tags")
+    __slots__ = ("_intent", "aid", "model", "tags")
 
-    def __init__(self, model: "Model", aid: str) -> None:
+    def __init__(self, model: Model, aid: str) -> None:
         self.model = model
         self.aid = aid
         self._intent: dict[str, Any] = {}
@@ -128,12 +129,12 @@ class AgentSet(Sequence[Agent]):
         self._agents.append(agent)
         return agent
 
-    def filter(self, predicate: Callable[[Agent], bool]) -> "AgentSet":
+    def filter(self, predicate: Callable[[Agent], bool]) -> AgentSet:
         return AgentSet(a for a in self._agents if predicate(a))
 
     def sorted_by(
         self, key: Callable[[Agent], Any], reverse: bool = False
-    ) -> "AgentSet":
+    ) -> AgentSet:
         return AgentSet(sorted(self._agents, key=key, reverse=reverse))
 
     # -- activation --------------------------------------------------------- #

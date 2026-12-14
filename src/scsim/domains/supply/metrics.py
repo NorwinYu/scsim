@@ -7,8 +7,10 @@ are not.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 from .policies import bullwhip as _bullwhip
 from .policies import mean
@@ -159,7 +161,7 @@ def summary(
         "weeks": model.t,
         "tiers": [tier.as_dict() for tier in tiers],
         "amplification": {
-            key: (None if value != value else round(value, 3))
+            key: (None if math.isnan(value) else round(value, 3))
             for key, value in amp.items()
         },
     }

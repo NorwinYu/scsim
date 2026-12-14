@@ -12,7 +12,8 @@ blame the forecast for what is actually an ordering-policy amplification.
 from __future__ import annotations
 
 import math
-from typing import Protocol, Sequence, runtime_checkable
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
 
 # --------------------------------------------------------------------------- #
@@ -57,7 +58,7 @@ class ExponentialSmoothing:
     degenerates to "last observation".
     """
 
-    __slots__ = ("alpha", "_state")
+    __slots__ = ("_state", "alpha")
 
     def __init__(self, alpha: float = 0.3) -> None:
         if not 0.0 < alpha <= 1.0:
@@ -108,7 +109,7 @@ class OrderUpTo:
 
     def order(self, *, forecast: float, position: float, lead_time: int) -> int:
         target = forecast * (lead_time + 1) + self.safety_stock
-        return max(0, int(round(target - position)))
+        return max(0, round(target - position))
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"OrderUpTo(safety_stock={self.safety_stock})"
@@ -122,7 +123,7 @@ class SS:
     never generated.
     """
 
-    __slots__ = ("s", "S")
+    __slots__ = ("S", "s")
 
     def __init__(self, s: float = 10.0, S: float = 30.0) -> None:
         if S <= s:
@@ -132,7 +133,7 @@ class SS:
 
     def order(self, *, forecast: float, position: float, lead_time: int) -> int:
         if position <= self.s:
-            return max(0, int(round(self.S - position)))
+            return max(0, round(self.S - position))
         return 0
 
     def __repr__(self) -> str:  # pragma: no cover

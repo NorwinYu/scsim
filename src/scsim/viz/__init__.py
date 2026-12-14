@@ -16,4 +16,4 @@ from __future__ import annotations
 from .runtime import SimRuntime
 from .server import Handler, VizServer, serve
 
-__all__ = ["SimRuntime", "VizServer", "Handler", "serve"]
+__all__ = ["Handler", "SimRuntime", "VizServer", "serve"]

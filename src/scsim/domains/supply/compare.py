@@ -14,8 +14,10 @@ requires three disciplines:
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from .metrics import summary
 from .spec import ScenarioSpec, build_model
@@ -80,11 +82,11 @@ class Comparison:
 def _clean(value: float | None) -> float | None:
     if value is None:
         return None
-    return None if value != value else round(value, 3)
+    return None if math.isnan(value) else round(value, 3)
 
 
 def _clean_delta(a: float | None, b: float | None) -> float | None:
-    if a is None or b is None or a != a or b != b:
+    if a is None or b is None or math.isnan(a) or math.isnan(b):
         return None
     return round(b - a, 3)
 

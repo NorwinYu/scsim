@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import pytest
 
+from scsim.core import Model
 from scsim.domains.supply import (
+    SS,
     Constant,
     MovingAverage,
-    NodeKind,
     OrderUpTo,
     ScenarioSpec,
     SpecError,
     SupplyNode,
-    SS,
     amplification,
     build_model,
     bullwhip,
     summary,
 )
-from scsim.core import Model
 
 
 # --------------------------------------------------------------------------- #
