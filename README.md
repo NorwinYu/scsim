@@ -9,6 +9,19 @@ well-defined semantics, a reference supply-chain domain, and a transport-agnosti
 way to observe a running model. What you build on top of it — a notebook study, a
 CI regression gate, a real-time 3D dashboard — is up to you.
 
+**Reference application:** [`bullwhip-demo`](https://github.com/NorwinYu/bullwhip-demo) —
+a 3D visualizer, [live here](https://norwinyu.github.io/bullwhip-demo/), with a
+[60-second explainer](https://norwinyu.github.io/bullwhip-demo/watch.html).
+
+| Start here | What it covers |
+|---|---|
+| **[Quickstart](docs/QUICKSTART.md)** | run a model, read it, change one thing — five minutes |
+| **[Design](docs/DESIGN.md)** | why the kernel looks like this, and the bugs that shaped it |
+| **[Frame protocol](docs/VIZ_PROTOCOL.md)** | what a client must implement to visualize a run |
+| **[Extending](docs/EXTENDING.md)** | building a domain, a policy, a client |
+| **[Contributing](CONTRIBUTING.md)** | what belongs here, and what does not |
+| **[Changelog](CHANGELOG.md)** | what changed, and the known limitations |
+
 ---
 
 ## Why another ABM library
@@ -159,6 +172,14 @@ engine limitation. See [docs/EXTENDING.md](docs/EXTENDING.md).
 
 Any client — a browser, a notebook, a test assertion — consumes the same
 structure. The visualizer is just one such client.
+
+The supply domain adds what a viewer needs to *animate* a frame rather than
+only draw its state. Each node probe carries `pipeline` (every consignment still
+on the road, with its source, quantity, due tick and `eta`), `shipped_to`,
+`orders_in` and `arrived_from`; a scenario runtime then attaches an `events`
+object with three flat lists — `shipments`, `orders`, `receipts` — for the tick.
+A truck on screen is therefore a consignment the model is actually holding, not
+a decoration timed to look plausible.
 
 ---
 

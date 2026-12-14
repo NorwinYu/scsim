@@ -155,6 +155,7 @@ The frame contract is intentionally small:
 | `demand` | int | Exogenous demand injected this tick |
 | `nodes` | list | One object per agent, from `Agent.probe()` |
 | `edges` | list | `{src, dst, flow, lead_time}` |
+| `events` | dict | Scenario runtimes add `{shipments, orders, receipts}` for the tick, derived from the supply domain's probes |
 
 Anything else your client needs belongs in `probe()` of your own agent.
 

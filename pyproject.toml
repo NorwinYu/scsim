@@ -8,7 +8,8 @@ version = "0.1.0"
 description = "Agent-based simulation framework for supply networks, with a frame protocol for real-time visualization"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
+authors = [{ name = "Norwin Yu" }]
 keywords = ["agent-based-modeling", "simulation", "supply-chain", "bullwhip", "visualization"]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -27,8 +28,11 @@ classifiers = [
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
 
 [project.urls]
-Documentation = "https://example.invalid/scsim/docs"
-Source = "https://example.invalid/scsim"
+Homepage = "https://github.com/NorwinYu/scsim"
+Documentation = "https://github.com/NorwinYu/scsim/tree/main/docs"
+Repository = "https://github.com/NorwinYu/scsim"
+Changelog = "https://github.com/NorwinYu/scsim/blob/main/CHANGELOG.md"
+Issues = "https://github.com/NorwinYu/scsim/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

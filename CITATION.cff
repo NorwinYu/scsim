@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: scsim
+message: "If you use this framework in academic work, cite it as below."
+type: software
+license: MIT
+repository-code: "https://github.com/NorwinYu/scsim"
+url: "https://github.com/NorwinYu/scsim"
+abstract: >-
+  Agent-based simulation framework for supply networks: chains or branching
+  DAGs, a declarative scenario format, a pluggable policy layer, and a frame
+  protocol any client can visualise.
+keywords:
+  - agent-based modelling
+  - supply chain
+  - bullwhip effect
+  - simulation
+authors:
+  - family-names: Yu
+    given-names: Norwin
+version: 0.1.0
+date-released: "2026-12-14"
