@@ -33,7 +33,7 @@ from .runtime import SimRuntime
 _SSE_PREAMBLE = "retry: 1500\n\n"
 
 #: Sent to the client on every tick so it can distinguish a fresh model.
-_FRAME_KEYS = ("week", "demand", "nodes", "edges")
+_FRAME_KEYS = ("week", "demand", "nodes", "edges", "events")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -249,35 +249,28 @@ class Handler(BaseHTTPRequestHandler):
         """
         from urllib.parse import parse_qs
 
-        from ..domains.supply import compare_paired, replicate, variant
+        from .api import replicate_payload
 
         query = parse_qs(urlparse(self.path).query)
         seeds = int(max(2, min(60, float(query.get("seeds", [12])[0]))))
         ticks = int(max(1, min(200, float(query.get("ticks", [30])[0]))))
-        variant_name = query.get("variant", [None])[0]
-
-        spec = self.runtime.spec
-        if variant_name:
-            try:
-                other = variant(spec, variant_name)
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            paired = compare_paired(spec, other, seeds=seeds, ticks=ticks)
-            payload = paired.as_dict()
-            payload["mode"] = "paired"
-        else:
-            single = replicate(spec, seeds=seeds, ticks=ticks)
-            payload = single.as_dict()
-            payload["mode"] = "replication"
-
+        try:
+            payload = replicate_payload(
+                self.runtime.spec,
+                seeds=seeds,
+                ticks=ticks,
+                variant_name=query.get("variant", [None])[0],
+            )
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
         self._send_json(payload)
 
     def _sweep(self) -> None:
         """Evaluate one knob over a grid and return the cost curve."""
         from urllib.parse import parse_qs
 
-        from ..domains.supply import CostModel, linspace, sweep
+        from .api import sweep_payload
 
         query = parse_qs(urlparse(self.path).query)
 
@@ -287,27 +280,21 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return default
 
-        parameter = query.get("parameter", ["capacity"])[0]
-        start = number("from", 4)
-        stop = number("to", 18)
-        steps = int(max(2, min(24, number("steps", 8))))
-        ticks = int(max(1, min(200, number("ticks", 30))))
-        costs = CostModel(
-            stockout_per_unit=number("penalty", 15.0),
-            capacity_per_unit=number("capacity_cost", 2.0),
-        )
-
-        result = sweep(
-            self.runtime.spec,
-            parameter,
-            linspace(start, stop, steps),
-            ticks=ticks,
-            costs=costs,
-        )
-        if result.error:
-            self._send_json({"error": result.error}, status=HTTPStatus.BAD_REQUEST)
+        try:
+            payload = sweep_payload(
+                self.runtime.spec,
+                parameter=query.get("parameter", ["capacity"])[0],
+                start=number("from", 4),
+                stop=number("to", 18),
+                steps=int(max(2, min(24, number("steps", 8)))),
+                ticks=int(max(1, min(200, number("ticks", 30)))),
+                stockout_per_unit=number("penalty", 15.0),
+                capacity_per_unit=number("capacity_cost", 2.0),
+            )
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
-        self._send_json(result.as_dict())
+        self._send_json(payload)
 
     def _report(self) -> None:
         """Render the current scenario as downloadable artefacts.
@@ -317,58 +304,29 @@ class Handler(BaseHTTPRequestHandler):
         """
         from urllib.parse import parse_qs
 
-        from ..domains.supply import (
-            build_report,
-            compare,
-            default_grid,
-            sweep as run_sweep,
-            variant,
-        )
+        from .api import report_payload
 
         query = parse_qs(urlparse(self.path).query)
-        ticks = max(1, min(400, int(query.get("ticks", ["30"])[0])))
-        variant_name = query.get("variant", [None])[0]
-        sweep_parameter = query.get("sweep", [None])[0]
-
-        spec = self.runtime.spec
-        comparison = None
-        if variant_name:
-            try:
-                comparison = compare(spec, variant(spec, variant_name), ticks=ticks)
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-
-        sensitivity = None
-        if sweep_parameter:
-            try:
-                grid = default_grid(spec, sweep_parameter, steps=8)
-                sensitivity = run_sweep(spec, sweep_parameter, grid, ticks=ticks)
-            except (ValueError, KeyError) as exc:
-                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-
-        report = build_report(
-            spec, ticks=ticks, comparison=comparison, sweep=sensitivity
-        )
-        self._send_json(
-            {
-                "digest": report.scenario_digest,
-                "markdown": report.to_markdown(),
-                "json": report.to_json(),
-                "csv": report.to_csv(),
-                "filename": _slug(spec.name),
-            }
-        )
+        try:
+            payload = report_payload(
+                self.runtime.spec,
+                ticks=max(1, min(400, int(query.get("ticks", ["30"])[0]))),
+                variant_name=query.get("variant", [None])[0],
+                sweep_parameter=query.get("sweep", [None])[0],
+            )
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        self._send_json(payload)
 
     def _compare(self) -> None:
         """Run the current scenario against a named variant, offline.
 
         Both arms replay the same demand curve, so the result isolates the
-        mechanism the variant changes.  The run is synchronous: it is a few
-        dozen ticks of pure Python and returns in milliseconds.
+        mechanism the variant changes. The run is synchronous: a few dozen ticks
+        of pure Python, returning in milliseconds.
         """
-        from ..domains.supply.compare import VARIANT_LABELS, compare, variant
+        from .api import compare_payload
 
         try:
             body = self._read_json()
@@ -379,16 +337,10 @@ class Handler(BaseHTTPRequestHandler):
         name = str(body.get("variant", ""))
         ticks = max(1, min(400, int(body.get("ticks", 30))))
         try:
-            other = variant(self.runtime.spec, name)
+            payload = compare_payload(self.runtime.spec, variant_name=name, ticks=ticks)
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
-
-        result = compare(self.runtime.spec, other, ticks=ticks)
-        payload = result.as_dict()
-        payload["variant"] = name
-        payload["variant_label"] = VARIANT_LABELS.get(name, name)
-        payload["variants"] = [{"name": k, "label": v} for k, v in VARIANT_LABELS.items()]
         self._send_json(payload)
 
     def _scenario(self) -> None:
@@ -440,14 +392,6 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
         self.wfile.flush()
-
-
-def _slug(value: str) -> str:
-    """Filesystem-safe stem derived from a scenario name."""
-    cleaned = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value.lower())
-    while "--" in cleaned:
-        cleaned = cleaned.replace("--", "-")
-    return cleaned.strip("-") or "report"
 
 
 class VizServer(ThreadingHTTPServer):

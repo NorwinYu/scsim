@@ -53,8 +53,7 @@ class Report:
     @property
     def scenario_digest(self) -> str:
         """Stable hash of the scenario, so a report can be tied to its input."""
-        canonical = json.dumps(self.scenario.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self.scenario.digest()
 
     # -- renderings --------------------------------------------------------- #
     def to_dict(self) -> dict[str, Any]:

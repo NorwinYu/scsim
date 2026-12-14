@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections import deque
 from enum import Enum
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 from .allocation import AllocationPolicy, Even, FairShare, FulfilmentPolicy
 from ...core import Agent, Model
@@ -22,6 +22,23 @@ from .policies import Forecaster, MovingAverage, OrderPolicy, OrderUpTo
 
 #: Key used for exogenous end-customer demand (as opposed to a named downstream).
 EXTERNAL = "__demand__"
+
+#: Source id for goods that arrive from outside the modelled network: the
+#: unmodelled upstream that feeds a stage with no suppliers.
+UNMODELLED = "__external__"
+
+
+class Shipment(NamedTuple):
+    """One consignment in transit toward a node.
+
+    ``src`` is the stage that dispatched it, or :data:`UNMODELLED`.  Keeping the
+    origin on the consignment is what lets a viewer show *which road* a truck is
+    on and *when* it will dock, instead of inferring both from a total.
+    """
+
+    due: int
+    qty: float
+    src: str
 
 
 class NodeKind(str, Enum):
@@ -81,6 +98,9 @@ class SupplyNode(Agent):
         "outages",
         "backlog",           # per-customer dict, mirrors ``backlog_total``
         "transit",
+        "shipped_to",       # per-customer dict, what this tick actually dispatched
+        "orders_in",        # per-customer dict, orders this tick's decision consumed
+        "arrived_from",     # per-source dict, what landed this tick
         "inbox",             # per-customer dict, orders received this tick
         "history",
         "order_out",
@@ -132,7 +152,10 @@ class SupplyNode(Agent):
         #: Pending receipts as ``(due_tick, quantity)``.  A fixed-length ring
         #: buffer cannot express a stochastic lead time, so arrivals are dated
         #: instead of counted.
-        self.transit: list[tuple[int, float]] = []
+        self.transit: list[Shipment] = []
+        self.shipped_to: dict[str, float] = {}
+        self.orders_in: dict[str, float] = {}
+        self.arrived_from: dict[str, float] = {}
         self.inbox: dict[str, float] = {}
         self.history: list[float] = []
 
@@ -157,15 +180,18 @@ class SupplyNode(Agent):
         return sum(self.backlog.values())
 
     # -- messaging ---------------------------------------------------------- #
-    def schedule_arrival(self, due: int, quantity: float) -> None:
+    def schedule_arrival(
+        self, due: int, quantity: float, source: str = UNMODELLED
+    ) -> None:
         """Book goods that will physically arrive at ``due``.
 
         Called by the *supplier*, not by the node itself. That direction matters:
         a node cannot conjure stock by ordering, it can only receive what an
-        upstream stage actually shipped.
+        upstream stage actually shipped.  ``source`` names that supplier, or is
+        :data:`UNMODELLED` for goods arriving from outside the network.
         """
         if quantity > 0:
-            self.transit.append((int(due), float(quantity)))
+            self.transit.append(Shipment(int(due), float(quantity), source))
             self.on_order = max(0.0, self.on_order - float(quantity))
 
     def receive_order(self, quantity: float, customer: str = EXTERNAL) -> None:
@@ -191,7 +217,11 @@ class SupplyNode(Agent):
     # -- two-phase lifecycle ------------------------------------------------ #
     def decide(self) -> None:
         now = self.model.t
-        arrived = sum(quantity for due, quantity in self.transit if due <= now)
+        arrived_from: dict[str, float] = {}
+        for shipment in self.transit:
+            if shipment.due <= now:
+                arrived_from[shipment.src] = arrived_from.get(shipment.src, 0.0) + shipment.qty
+        arrived = sum(arrived_from.values())
         available = self.inventory + arrived
 
         # Demand this tick = outstanding backlog + what arrived in the inbox.
@@ -220,7 +250,7 @@ class SupplyNode(Agent):
         }
 
         new_inventory = available - sum(shipped.values())
-        in_transit = sum(quantity for due, quantity in self.transit if due > now)
+        in_transit = sum(shipment.qty for shipment in self.transit if shipment.due > now)
         position = (
             new_inventory + in_transit + self.on_order - sum(new_backlog.values())
         )
@@ -245,6 +275,7 @@ class SupplyNode(Agent):
 
         self._intent = {
             "arrived": arrived,
+            "arrived_from": arrived_from,
             "shipped": shipped,
             "inventory": new_inventory,
             "backlog": new_backlog,
@@ -263,6 +294,9 @@ class SupplyNode(Agent):
         intent = self._intent
 
         self.arrived = int(intent["arrived"])
+        self.arrived_from = intent["arrived_from"]
+        self.shipped_to = dict(intent["shipped"])
+        self.orders_in = dict(intent["consumed"])
         self.ship_out = int(sum(intent["shipped"].values()))
         self.inventory = intent["inventory"]
         self.backlog = {k: v for k, v in intent["backlog"].items() if v > 0}
@@ -271,7 +305,7 @@ class SupplyNode(Agent):
 
         # Drop the receipts that landed this tick.
         now = self.model.t
-        self.transit = [(due, qty) for due, qty in self.transit if due > now]
+        self.transit = [shipment for shipment in self.transit if shipment.due > now]
 
         # Goods flow downstream: whatever was actually shipped becomes an
         # arrival at that customer, after the customer's lead time. The end
@@ -285,7 +319,7 @@ class SupplyNode(Agent):
                 # anything; treat it like the end customer rather than crashing.
                 continue
             due = now + getattr(recipient, "lead_time", self.lead_time)
-            recipient.schedule_arrival(due, quantity)  # type: ignore[attr-defined]
+            recipient.schedule_arrival(due, quantity, source=self.aid)  # type: ignore[attr-defined]
 
         # Orders flow upstream. A stage with no suppliers is the top of the
         # modelled world and replenishes from an unmodelled external source.
@@ -299,7 +333,7 @@ class SupplyNode(Agent):
                 delivered *= max(0.0, min(1.0, sample))
             elif self.yield_mean < 1.0:
                 delivered *= self.yield_mean
-            self.schedule_arrival(now + self.lead_time + jitter, delivered)
+            self.schedule_arrival(now + self.lead_time + jitter, delivered, source=UNMODELLED)
 
         # Consume only what this tick's decision used.  Clearing the dict here
         # would erase orders that a downstream stage pushed moments earlier in
@@ -340,7 +374,21 @@ class SupplyNode(Agent):
             "order_out": self.order_out,
             "ship_out": self.ship_out,
             "arrived": self.arrived,
-            "in_transit": round(sum(quantity for _, quantity in self.transit), 2),
+            "in_transit": round(sum(shipment.qty for shipment in self.transit), 2),
+            # Every consignment still on the road, oldest due first.  ``eta`` is
+            # ticks remaining, so a viewer can place a truck without guessing.
+            "pipeline": [
+                {
+                    "src": shipment.src,
+                    "qty": round(shipment.qty, 2),
+                    "due": shipment.due,
+                    "eta": shipment.due - self.model.t,
+                }
+                for shipment in sorted(self.transit, key=lambda item: item.due)
+            ],
+            "shipped_to": {k: round(v, 2) for k, v in self.shipped_to.items()},
+            "orders_in": {k: round(v, 2) for k, v in self.orders_in.items()},
+            "arrived_from": {k: round(v, 2) for k, v in self.arrived_from.items()},
             "on_order": round(self.on_order, 2),
             "demand_in": round(self.history[-1], 2) if self.history else 0.0,
             "lead_time": self.lead_time,

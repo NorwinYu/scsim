@@ -22,8 +22,10 @@ from .metrics import (
     summary,
     tier_metrics,
 )
-from .nodes import EXTERNAL, NodeKind, SupplyNode, link, wire
+from .events import frame_events
+from .nodes import EXTERNAL, UNMODELLED, NodeKind, Shipment, SupplyNode, link, wire
 from .compare import VARIANT_LABELS, Comparison, TierDelta, compare, variant
+from .record import Recording, load, record
 from .replicate import (
     Interval,
     PairedComparison,
@@ -85,6 +87,10 @@ for _kind in NodeKind:
 __all__ = [
     "SupplyNode",
     "NodeKind",
+    "Shipment",
+    "EXTERNAL",
+    "UNMODELLED",
+    "frame_events",
     "wire",
     "OrderUpTo",
     "SS",
@@ -127,6 +133,9 @@ __all__ = [
     "SweepResult",
     "SweepPoint",
     "CostModel",
+    "record",
+    "load",
+    "Recording",
     "default_grid",
     "replicate",
     "compare_paired",

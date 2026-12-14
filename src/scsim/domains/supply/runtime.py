@@ -16,6 +16,8 @@ from typing import Any
 
 from ...core import Model
 from .compare import VARIANT_LABELS
+from .demand import DemandSchedule
+from .events import frame_events
 from ...registry import (
     allocation_catalog,
     forecaster_catalog,
@@ -27,6 +29,18 @@ from ...viz.runtime import SimRuntime
 from .spec import ScenarioSpec, SpecError, build_model
 
 
+def enrich_frame(frame: dict[str, Any], spec: ScenarioSpec) -> dict[str, Any]:
+    """Add the scenario-level fields a client needs, without touching playback state.
+
+    Split out of :meth:`ScenarioRuntime.decorate` so an offline recording produces
+    byte-identical frames to the live stream: one definition, two producers.
+    """
+    enriched = dict(frame)
+    enriched["activation"] = spec.activation
+    enriched["events"] = frame_events(enriched)
+    return enriched
+
+
 class ScenarioRuntime(SimRuntime):
     """A :class:`SimRuntime` that is driven by a serialisable scenario."""
 
@@ -34,7 +48,7 @@ class ScenarioRuntime(SimRuntime):
         self, spec: ScenarioSpec | None = None, *, tick_seconds: float | None = None
     ) -> None:
         self.spec: ScenarioSpec = spec or ScenarioSpec.default()
-        self._shock_until = -1
+        self._schedule = DemandSchedule(self.spec.demand)
         effective = tick_seconds if tick_seconds is not None else (self.spec.tick_seconds or 0.85)
         super().__init__(self._build, tick_seconds=effective)
 
@@ -43,20 +57,7 @@ class ScenarioRuntime(SimRuntime):
         return build_model(self.spec)
 
     def configure(self, model: Model) -> None:
-        model.demand_fn = self._demand
-
-    def _demand(self, tick: int) -> int:
-        """End-customer demand: base level, or the surge level during a shock.
-
-        A scenario may schedule one surge (``demand.auto_shock_week``) so that a
-        freshly opened run demonstrates amplification without user input.
-        """
-        scheduled = self.spec.demand.auto_shock_week
-        if scheduled and tick == scheduled and self._shock_until < 0:
-            self._shock_until = tick + self.spec.demand.shock_length
-        if tick < self._shock_until:
-            return self.spec.demand.peak
-        return self.spec.demand.base
+        model.demand_fn = self._schedule
 
     # -- scenario management ------------------------------------------------ #
     def apply_spec(self, document: dict[str, Any]) -> dict[str, Any]:
@@ -65,7 +66,9 @@ class ScenarioRuntime(SimRuntime):
         with self._lock:
             self.spec = spec
             self.tick_seconds = float(spec.tick_seconds)
-            self._shock_until = -1
+            # A new schedule, so a replayed run sees the surge at the same week
+            # as the first one did.
+            self._schedule = DemandSchedule(spec.demand)
             self.model = self._create()
             self.playing = True
             frame = self.model.snapshot()
@@ -105,19 +108,17 @@ class ScenarioRuntime(SimRuntime):
     # -- playback extensions ------------------------------------------------ #
     def reset(self) -> None:
         with self._lock:
-            self._shock_until = -1
+            self._schedule = DemandSchedule(self.spec.demand)
         super().reset()
 
     def inject_shock(self) -> None:
-        """Begin a demand surge on the next tick."""
+        """Begin a demand surge now, for ``shock_length`` weeks."""
         with self._lock:
-            self._shock_until = self.model.t + self.spec.demand.shock_length
+            self._schedule.trigger(from_tick=self.model.t)
 
     # -- payloads ----------------------------------------------------------- #
     def decorate(self, frame: dict[str, Any]) -> dict[str, Any]:
-        enriched = super().decorate(frame)
-        enriched["activation"] = self.spec.activation
-        return enriched
+        return enrich_frame(super().decorate(frame), self.spec)
 
     def state(self) -> dict[str, Any]:
         state = super().state()
@@ -126,20 +127,11 @@ class ScenarioRuntime(SimRuntime):
         return state
 
     def meta(self) -> dict[str, Any]:
-        """Everything the editor needs to render itself."""
-        return {
-            "spec": self.spec.to_dict(),
-            "catalogs": {
-                "policies": policy_catalog(),
-                "forecasters": forecaster_catalog(),
-                "allocations": allocation_catalog(),
-                "fulfilments": fulfilment_catalog(),
-                "kinds": kind_catalog(),
-            },
-            "limits": {"min_stages": 2, "max_stages": 8, "max_lead_time": 8},
-            "variants": [
-                {"name": name, "label": label}
-                for name, label in VARIANT_LABELS.items()
-            ],
-            "state": self.state(),
-        }
+        """Everything the editor needs to render itself.
+
+        Delegates to :func:`scsim.viz.api.meta_payload` so the live server and an
+        offline export cannot disagree about the shape of this document.
+        """
+        from ...viz.api import meta_payload
+
+        return meta_payload(self.spec, state=self.state())

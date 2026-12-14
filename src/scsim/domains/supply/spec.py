@@ -12,6 +12,8 @@ rejects cycles before a model is ever built.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -294,18 +296,18 @@ class DemandSpec:
     def series(self, ticks: int) -> list[int]:
         """Materialise the demand curve over ``ticks`` periods.
 
-        One surge, positioned by ``auto_shock_week``; zero disables it.  Both
-        arms of a comparison replay this list, so a difference in outcome is
+        One surge, positioned by ``auto_shock_week``; zero disables it, and
+        ``noise`` adds a jitter that is a function of the week alone. Both arms
+        of a comparison replay this list, so a difference in outcome is
         attributable to the model and not to the demand.
+
+        Delegates to :class:`~scsim.domains.supply.demand.DemandSchedule` so the
+        live run, an offline recording and an analysis sweep cannot disagree
+        about what the customer asked for.
         """
-        values: list[int] = []
-        for tick in range(ticks):
-            in_surge = (
-                self.auto_shock_week > 0
-                and self.auto_shock_week <= tick < self.auto_shock_week + self.shock_length
-            )
-            values.append(self.peak if in_surge else self.base)
-        return values
+        from .demand import DemandSchedule
+
+        return DemandSchedule(self).series(ticks)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -400,6 +402,15 @@ class ScenarioSpec:
             seed=int(data.get("seed", 0)),
             name=str(data.get("name", "Supply chain")),
         )
+
+    def digest(self) -> str:
+        """Stable identifier for this scenario: a hash of its canonical JSON.
+
+        The same scenario always hashes the same way, so a recording, a report and
+        a screenshot can be tied back to the exact input that produced them.
+        """
+        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> dict[str, Any]:
         return {
